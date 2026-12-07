@@ -1,0 +1,245 @@
+export type InterfaceMode = 'simple' | 'advanced';
+
+export type WorkflowTab =
+  | 'takeoff'
+  | 'cutting-list'
+  | 'nesting'
+  | 'export'
+  | 'quotation'
+  | 'settings';
+
+export type FittingType =
+  | 'Straight Duct'
+  | 'Radius Elbow 90°'
+  | 'Square Elbow'
+  | 'Concentric Reducer'
+  | 'Eccentric Reducer'
+  | 'Offset'
+  | 'End Cap';
+
+export type FlangeType = string;
+
+export type SeamType = string;
+
+export type GaugeType = string;
+
+export interface FlangeProfile {
+  id: string;
+  name: string;
+  allowanceMm: number;
+  cornersPerEnd?: number;
+  description: string;
+}
+
+export interface LockProfile {
+  id: string;
+  name: string;
+  femaleMm: number;
+  maleMm: number;
+  description: string;
+}
+
+export interface GaugeSpec {
+  id: string;
+  label: string;
+  thicknessMm: number;
+  material: string;
+  densityKgM3: number;
+  kgPerSqM: number;
+}
+
+export interface SheetStockPreset {
+  id: string;
+  label: string;
+  widthMm: number;
+  lengthMm: number;
+}
+
+export interface FittingGeometryDefaults {
+  straightCollarMm: number;
+  elbowThroatRadiusMm: number;
+  endCapHemMm: number;
+  offsetAngleDeg: number;
+  cornerNotchMm: number;
+  cncFeedRateMmMin: number;
+  cncPierceDelaySec: number;
+  cncPierceHeightMm: number;
+  cncCutHeightMm: number;
+}
+
+export type RotationMode = '0_180' | '0_90_180_270';
+
+export interface FabricationSettings {
+  projectName: string;
+  maxDuctLengthMm: number;
+  standardLengthsMm: number[];
+  defaultFlangeType: FlangeType;
+  seamType: SeamType;
+  defaultGauge: GaugeType;
+  sheetWidthMm: number;
+  sheetLengthMm: number;
+  sheetMarginMm: number;
+  partKerfMm: number;
+  rotationMode: RotationMode;
+  groupByGauge: boolean;
+  flangeProfiles: FlangeProfile[];
+  lockProfiles: LockProfile[];
+  gaugeProfiles: GaugeSpec[];
+  sheetPresets: SheetStockPreset[];
+  fittingDefaults: FittingGeometryDefaults;
+}
+
+export interface DuctItem {
+  id: string;
+  itemNo: number;
+  tagSystem: string;
+  fittingType: FittingType;
+  width1: number;
+  depth1: number;
+  width2: number;
+  depth2: number;
+  lengthOrRadius: number;
+  angle: number;
+  flangeType: FlangeType;
+  gauge: GaugeType;
+  quantity: number;
+  notes?: string;
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface BendLine {
+  id: string;
+  p1: Point2D;
+  p2: Point2D;
+  kind: 'bend' | 'flange' | 'seam' | 'center';
+  label?: string;
+  angleDeg?: number;
+}
+
+export interface DimensionCallout {
+  id: string;
+  p1: Point2D;
+  p2: Point2D;
+  label: string;
+  offset: number;
+}
+
+export interface FlatPatternPart {
+  partId: string;
+  sourceItemId: string;
+  sourceItemNo: number;
+  tagSystem: string;
+  fittingType: FittingType;
+  partName: string;
+  jointLabel?: string;
+  gauge: GaugeType;
+  flangeType: FlangeType;
+  seamType: SeamType;
+  outerContour: Point2D[];
+  netContour?: Point2D[];
+  bendLines: BendLine[];
+  dimensions: DimensionCallout[];
+  bboxWidth: number;
+  bboxHeight: number;
+  grossAreaMm2: number;
+  netAreaMm2: number;
+  cutLengthMm: number;
+  weightKg: number;
+  quantityPerFitting: number;
+}
+
+export interface NestedPartInstance {
+  instanceId: string;
+  part: FlatPatternPart;
+  x: number;
+  y: number;
+  rotationDeg: 0 | 90 | 180 | 270;
+  placedWidth: number;
+  placedHeight: number;
+  transformedContour: Point2D[];
+  transformedBendLines: BendLine[];
+}
+
+export interface NestedSheet {
+  sheetIndex: number;
+  sheetId: string;
+  gauge: GaugeType | 'MIXED';
+  sheetWidthMm: number;
+  sheetLengthMm: number;
+  parts: NestedPartInstance[];
+  usedAreaMm2: number;
+  grossSheetAreaMm2: number;
+  utilizationPct: number;
+  scrapPct: number;
+  totalWeightKg: number;
+  oversizedParts: FlatPatternPart[];
+}
+
+export interface TakeoffMarker {
+  id: string;
+  kind: 'duct' | 'fitting';
+  p1: Point2D;
+  p2?: Point2D;
+  label: string;
+  fittingType: FittingType;
+  linkedItemId: string;
+  measuredLengthMm?: number;
+}
+
+export type QuotationBasis = 'sqm' | 'sheets';
+
+export interface QuotationConfig {
+  quoteNumber: string;
+  clientName: string;
+  clientContact: string;
+  currencySymbol: string;
+  basis: QuotationBasis;
+  ratePerSqMByGauge: Record<string, number>;
+  ratePerSheetByGauge: Record<string, number>;
+  cornerUnitPrice: number;
+  includeCornersLine: boolean;
+  fabricationAddonPerSqM: number;
+  deliveryFee: number;
+  discountPct: number;
+  taxPct: number;
+  validityDays: number;
+  notes: string;
+}
+
+export interface CornerItemBreakdown {
+  itemId: string;
+  itemNo: number;
+  tagSystem: string;
+  fittingType: FittingType;
+  flangeType: FlangeType;
+  jointsCount: number;
+  endsPerJoint: number;
+  cornersPerEnd: number;
+  quantity: number;
+  totalCorners: number;
+}
+
+export interface SavedJobRecord {
+  id: string;
+  name: string;
+  updatedAt: string;
+  items: DuctItem[];
+  settings: FabricationSettings;
+  quote: QuotationConfig;
+}
+
+export interface WorkspaceBackupPayload {
+  app: 'IMfab';
+  schemaVersion: 1;
+  exportedAt: string;
+  activeJobId: string;
+  interfaceMode: InterfaceMode;
+  isDark?: boolean;
+  jobs: SavedJobRecord[];
+}
+
+

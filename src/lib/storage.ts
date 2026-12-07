@@ -1,0 +1,418 @@
+import {
+  DuctItem,
+  FabricationSettings,
+  InterfaceMode,
+  QuotationConfig,
+  SavedJobRecord,
+  WorkspaceBackupPayload,
+} from '../types/duct';
+import {
+  DEFAULT_QUOTATION_CONFIG,
+  DEFAULT_SETTINGS,
+  INITIAL_CUTTING_LIST,
+} from './constants';
+
+const DB_NAME = 'imfab_offline_db';
+const DB_VERSION = 1;
+const STORE_JOBS = 'jobs';
+const STORE_META = 'meta';
+
+export const LEGACY_STORAGE_KEYS = {
+  items: ['imfab_items_v1', 'ductcam_items_v1'],
+  settings: ['imfab_settings_v1', 'ductcam_settings_v1'],
+  theme: ['imfab_theme_v1', 'ductcam_theme_v1'],
+  mode: ['imfab_mode_v1'],
+  quote: ['imfab_quote_v1'],
+};
+
+interface WorkspaceMetaRecord {
+  key: 'workspace';
+  activeJobId: string;
+  interfaceMode: InterfaceMode;
+  isDark: boolean;
+  updatedAt: string;
+}
+
+export interface HydratedWorkspaceState {
+  jobs: SavedJobRecord[];
+  activeJobId: string;
+  interfaceMode: InterfaceMode;
+  isDark: boolean;
+  migratedFromLocalStorage: boolean;
+}
+
+export function normalizeSettings(
+  raw?: Partial<FabricationSettings> | null
+): FabricationSettings {
+  if (!raw) return DEFAULT_SETTINGS;
+  return {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    standardLengthsMm:
+      Array.isArray(raw.standardLengthsMm) && raw.standardLengthsMm.length > 0
+        ? raw.standardLengthsMm
+        : DEFAULT_SETTINGS.standardLengthsMm,
+    flangeProfiles:
+      Array.isArray(raw.flangeProfiles) && raw.flangeProfiles.length > 0
+        ? raw.flangeProfiles
+        : DEFAULT_SETTINGS.flangeProfiles,
+    lockProfiles:
+      Array.isArray(raw.lockProfiles) && raw.lockProfiles.length > 0
+        ? raw.lockProfiles
+        : DEFAULT_SETTINGS.lockProfiles,
+    gaugeProfiles:
+      Array.isArray(raw.gaugeProfiles) && raw.gaugeProfiles.length > 0
+        ? raw.gaugeProfiles
+        : DEFAULT_SETTINGS.gaugeProfiles,
+    sheetPresets:
+      Array.isArray(raw.sheetPresets) && raw.sheetPresets.length > 0
+        ? raw.sheetPresets
+        : DEFAULT_SETTINGS.sheetPresets,
+    fittingDefaults: {
+      ...DEFAULT_SETTINGS.fittingDefaults,
+      ...(raw.fittingDefaults ?? {}),
+    },
+  };
+}
+
+export function normalizeQuote(
+  raw?: Partial<QuotationConfig> | null
+): QuotationConfig {
+  if (!raw) return DEFAULT_QUOTATION_CONFIG;
+  return {
+    ...DEFAULT_QUOTATION_CONFIG,
+    ...raw,
+    ratePerSqMByGauge: {
+      ...DEFAULT_QUOTATION_CONFIG.ratePerSqMByGauge,
+      ...(raw.ratePerSqMByGauge ?? {}),
+    },
+    ratePerSheetByGauge: {
+      ...DEFAULT_QUOTATION_CONFIG.ratePerSheetByGauge,
+      ...(raw.ratePerSheetByGauge ?? {}),
+    },
+  };
+}
+
+function readFirstLocalStorage(keys: string[]): string | null {
+  try {
+    for (const k of keys) {
+      const val = localStorage.getItem(k);
+      if (val !== null) return val;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
+export function getInitialLocalSnapshot(): {
+  job: SavedJobRecord;
+  interfaceMode: InterfaceMode;
+  isDark: boolean;
+} {
+  let settings = DEFAULT_SETTINGS;
+  let items = INITIAL_CUTTING_LIST;
+  let quote = DEFAULT_QUOTATION_CONFIG;
+  let interfaceMode: InterfaceMode = 'simple';
+  let isDark = false;
+
+  try {
+    const rawSettings = readFirstLocalStorage(LEGACY_STORAGE_KEYS.settings);
+    if (rawSettings) settings = normalizeSettings(JSON.parse(rawSettings));
+
+    const rawItems = readFirstLocalStorage(LEGACY_STORAGE_KEYS.items);
+    if (rawItems) {
+      const parsedItems = JSON.parse(rawItems);
+      if (Array.isArray(parsedItems)) items = parsedItems;
+    }
+
+    const rawQuote = readFirstLocalStorage(LEGACY_STORAGE_KEYS.quote);
+    if (rawQuote) quote = normalizeQuote(JSON.parse(rawQuote));
+
+    const rawMode = readFirstLocalStorage(LEGACY_STORAGE_KEYS.mode);
+    if (rawMode === 'advanced') interfaceMode = 'advanced';
+
+    const rawTheme = readFirstLocalStorage(LEGACY_STORAGE_KEYS.theme);
+    if (rawTheme === 'dark') isDark = true;
+  } catch {
+    // fallback cleanly to defaults
+  }
+
+  return {
+    job: {
+      id: 'job-default-01',
+      name: settings.projectName || DEFAULT_SETTINGS.projectName,
+      updatedAt: new Date().toISOString(),
+      items,
+      settings,
+      quote,
+    },
+    interfaceMode,
+    isDark,
+  };
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable in this browser environment.'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_JOBS)) {
+        db.createObjectStore(STORE_JOBS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
+  });
+}
+
+function idbGetAllJobs(db: IDBDatabase): Promise<SavedJobRecord[]> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_JOBS, 'readonly');
+    const req = tx.objectStore(STORE_JOBS).getAll();
+    req.onsuccess = () => resolve((req.result as SavedJobRecord[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbGetMeta(db: IDBDatabase): Promise<WorkspaceMetaRecord | null> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readonly');
+    const req = tx.objectStore(STORE_META).get('workspace');
+    req.onsuccess = () => resolve((req.result as WorkspaceMetaRecord) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveJobToIdb(job: SavedJobRecord): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_JOBS, 'readwrite');
+      tx.objectStore(STORE_JOBS).put(job);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Graceful degradation if IndexedDB is blocked in private mode
+  }
+}
+
+export async function deleteJobFromIdb(jobId: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_JOBS, 'readwrite');
+      tx.objectStore(STORE_JOBS).delete(jobId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveWorkspaceMetaToIdb(meta: {
+  activeJobId: string;
+  interfaceMode: InterfaceMode;
+  isDark: boolean;
+}): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_META, 'readwrite');
+      tx.objectStore(STORE_META).put({
+        key: 'workspace',
+        ...meta,
+        updatedAt: new Date().toISOString(),
+      } satisfies WorkspaceMetaRecord);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function replaceAllJobsInIdb(
+  jobs: SavedJobRecord[],
+  meta: { activeJobId: string; interfaceMode: InterfaceMode; isDark: boolean }
+): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_JOBS, STORE_META], 'readwrite');
+      const jobsStore = tx.objectStore(STORE_JOBS);
+      jobsStore.clear();
+      for (const job of jobs) {
+        jobsStore.put(job);
+      }
+      tx.objectStore(STORE_META).put({
+        key: 'workspace',
+        ...meta,
+        updatedAt: new Date().toISOString(),
+      } satisfies WorkspaceMetaRecord);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
+  const snapshot = getInitialLocalSnapshot();
+  try {
+    const db = await openDatabase();
+    const [existingJobs, existingMeta] = await Promise.all([
+      idbGetAllJobs(db),
+      idbGetMeta(db),
+    ]);
+    db.close();
+
+    if (existingJobs.length > 0) {
+      const normalizedJobs = existingJobs
+        .map((j) => ({
+          ...j,
+          settings: normalizeSettings(j.settings),
+          quote: normalizeQuote(j.quote),
+          items: Array.isArray(j.items) ? j.items : [],
+        }))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+      const activeId =
+        existingMeta?.activeJobId &&
+        normalizedJobs.some((j) => j.id === existingMeta.activeJobId)
+          ? existingMeta.activeJobId
+          : normalizedJobs[0].id;
+
+      return {
+        jobs: normalizedJobs,
+        activeJobId: activeId,
+        interfaceMode: existingMeta?.interfaceMode ?? snapshot.interfaceMode,
+        isDark: existingMeta?.isDark ?? snapshot.isDark,
+        migratedFromLocalStorage: false,
+      };
+    }
+
+    // First run with empty IndexedDB: seed from localStorage or defaults
+    await replaceAllJobsInIdb([snapshot.job], {
+      activeJobId: snapshot.job.id,
+      interfaceMode: snapshot.interfaceMode,
+      isDark: snapshot.isDark,
+    });
+
+    return {
+      jobs: [snapshot.job],
+      activeJobId: snapshot.job.id,
+      interfaceMode: snapshot.interfaceMode,
+      isDark: snapshot.isDark,
+      migratedFromLocalStorage: true,
+    };
+  } catch {
+    return {
+      jobs: [snapshot.job],
+      activeJobId: snapshot.job.id,
+      interfaceMode: snapshot.interfaceMode,
+      isDark: snapshot.isDark,
+      migratedFromLocalStorage: false,
+    };
+  }
+}
+
+export function createWorkspaceBackup(
+  jobs: SavedJobRecord[],
+  activeJobId: string,
+  interfaceMode: InterfaceMode,
+  isDark: boolean
+): WorkspaceBackupPayload {
+  return {
+    app: 'IMfab',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    activeJobId,
+    interfaceMode,
+    isDark,
+    jobs,
+  };
+}
+
+export function parseWorkspaceBackup(rawJson: string): {
+  jobs: SavedJobRecord[];
+  activeJobId?: string;
+  interfaceMode?: InterfaceMode;
+  isDark?: boolean;
+} {
+  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Backup file is not a valid JSON object.');
+  }
+
+  // Case A: Full multi-job IMfab workspace backup
+  if (Array.isArray(parsed.jobs) && parsed.jobs.length > 0) {
+    const jobs: SavedJobRecord[] = parsed.jobs.map((entry, idx) => {
+      const rec = entry as Partial<SavedJobRecord>;
+      if (!Array.isArray(rec.items)) {
+        throw new Error(`Job #${idx + 1} in backup is missing cutting list items.`);
+      }
+      const settings = normalizeSettings(rec.settings);
+      return {
+        id: typeof rec.id === 'string' && rec.id ? rec.id : `job-imported-${Date.now()}-${idx}`,
+        name:
+          typeof rec.name === 'string' && rec.name.trim()
+            ? rec.name.trim()
+            : settings.projectName || `Imported Job ${idx + 1}`,
+        updatedAt:
+          typeof rec.updatedAt === 'string' && rec.updatedAt
+            ? rec.updatedAt
+            : new Date().toISOString(),
+        items: rec.items as DuctItem[],
+        settings,
+        quote: normalizeQuote(rec.quote),
+      };
+    });
+
+    return {
+      jobs,
+      activeJobId: typeof parsed.activeJobId === 'string' ? parsed.activeJobId : jobs[0].id,
+      interfaceMode:
+        parsed.interfaceMode === 'advanced' || parsed.interfaceMode === 'simple'
+          ? parsed.interfaceMode
+          : undefined,
+      isDark: typeof parsed.isDark === 'boolean' ? parsed.isDark : undefined,
+    };
+  }
+
+  // Case B: Single-job JSON export (items + optional settings + quote)
+  if (Array.isArray(parsed.items)) {
+    const settings = normalizeSettings(parsed.settings as Partial<FabricationSettings> | undefined);
+    const singleJob: SavedJobRecord = {
+      id: `job-imported-${Date.now()}`,
+      name:
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim()
+          : settings.projectName || 'Imported Job',
+      updatedAt: new Date().toISOString(),
+      items: parsed.items as DuctItem[],
+      settings,
+      quote: normalizeQuote(parsed.quote as Partial<QuotationConfig> | undefined),
+    };
+    return {
+      jobs: [singleJob],
+      activeJobId: singleJob.id,
+    };
+  }
+
+  throw new Error('Unrecognized backup JSON format. Expected IMfab jobs[] or items[].');
+}

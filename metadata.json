@@ -1,0 +1,6 @@
+{
+  "name": "IMfab",
+  "description": "HVAC ductwork fabrication, geometric flat-pattern unfolding, 2D sheet metal nesting, and CNC DXF/G-Code export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

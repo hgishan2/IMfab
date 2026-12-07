@@ -1,0 +1,222 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
+import { DuctItem, FabricationSettings } from '../types/duct';
+import { getGaugeSpec } from '../lib/constants';
+import { unfoldDuctItem } from '../lib/unfolding';
+
+interface QrStickerSheetProps {
+  items: DuctItem[];
+  settings: FabricationSettings;
+}
+
+export interface StickerRecord {
+  key: string;
+  partId: string;
+  tagSystem: string;
+  fittingType: string;
+  partLabel: string;
+  sizeText: string;
+  flangeType: string;
+  gaugeLabel: string;
+  qrPayload: string;
+}
+
+export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
+  items,
+  settings,
+}) => {
+  const [granularity, setGranularity] = useState<'item' | 'blank'>('item');
+  const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
+
+  const stickers: StickerRecord[] = useMemo(() => {
+    const out: StickerRecord[] = [];
+
+    for (const item of items) {
+      const qty = Math.max(1, item.quantity);
+      const sizeBase =
+        item.width2 !== item.width1 || item.depth2 !== item.depth1
+          ? `${item.width1}×${item.depth1} → ${item.width2}×${item.depth2} · L${item.lengthOrRadius}`
+          : `${item.width1}×${item.depth1} · ${item.fittingType === 'Radius Elbow 90°' ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
+
+      if (granularity === 'item') {
+        for (let q = 1; q <= qty; q++) {
+          const partId = `ITEM-${String(item.itemNo).padStart(2, '0')}-${q}/${qty}`;
+          const payload = JSON.stringify({
+            job: settings.projectName,
+            id: partId,
+            tag: item.tagSystem,
+            type: item.fittingType,
+            size: sizeBase,
+            flange: item.flangeType,
+            gauge: item.gauge,
+          });
+          out.push({
+            key: `${item.id}-q${q}`,
+            partId,
+            tagSystem: item.tagSystem,
+            fittingType: item.fittingType,
+            partLabel: item.fittingType,
+            sizeText: `${sizeBase} mm`,
+            flangeType: item.flangeType,
+            gaugeLabel: getGaugeSpec(item.gauge, settings).label,
+            qrPayload: payload,
+          });
+        }
+      } else {
+        const parts = unfoldDuctItem(item, settings);
+        for (const p of parts) {
+          const totalBlanks = p.quantityPerFitting * qty;
+          for (let b = 1; b <= totalBlanks; b++) {
+            const partId = `P${String(item.itemNo).padStart(2, '0')}-${p.partId.split('-').slice(-1)[0].toUpperCase()}-${b}/${totalBlanks}`;
+            const payload = JSON.stringify({
+              job: settings.projectName,
+              id: partId,
+              tag: item.tagSystem,
+              part: p.partName,
+              blank: `${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}`,
+              flange: item.flangeType,
+              gauge: item.gauge,
+            });
+            out.push({
+              key: `${p.partId}-b${b}`,
+              partId,
+              tagSystem: item.tagSystem,
+              fittingType: item.fittingType,
+              partLabel: p.partName,
+              sizeText: `${sizeBase} mm (Blank ${Math.round(p.bboxWidth)}×${Math.round(p.bboxHeight)})`,
+              flangeType: item.flangeType,
+              gaugeLabel: getGaugeSpec(item.gauge, settings).label,
+              qrPayload: payload,
+            });
+          }
+        }
+      }
+    }
+
+    return out;
+  }, [items, settings, granularity]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function generateCodes() {
+      const next: Record<string, string> = {};
+      await Promise.all(
+        stickers.map(async (st) => {
+          try {
+            next[st.key] = await QRCode.toDataURL(st.qrPayload, {
+              width: 140,
+              margin: 1,
+              errorCorrectionLevel: 'M',
+            });
+          } catch {
+            // ignore QR generation failure for an individual item
+          }
+        })
+      );
+      if (!cancelled) {
+        setQrDataUrls(next);
+      }
+    }
+    void generateCodes();
+    return () => {
+      cancelled = true;
+    };
+  }, [stickers]);
+
+  return (
+    <div className="space-y-4">
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            100 × 50 mm Thermal / Adhesive Fabrication Labels ({stickers.length} labels)
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Formatted to physical 100×50 mm dimensions with scannable QR codes for shop tracking.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-md">
+          <button
+            type="button"
+            onClick={() => setGranularity('item')}
+            className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+              granularity === 'item'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Per Duct Assembly
+          </button>
+          <button
+            type="button"
+            onClick={() => setGranularity('blank')}
+            className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
+              granularity === 'blank'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Per Cut Blank Part
+          </button>
+        </div>
+      </div>
+
+      {stickers.length === 0 ? (
+        <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+          No labels to generate. Add ductwork items to the Cutting List first.
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-3 print:gap-[4mm] bg-slate-100 dark:bg-slate-950 print:bg-white p-4 print:p-0 rounded-lg border border-slate-200 dark:border-slate-800 print:border-0">
+          {stickers.map((st) => (
+            <div
+              key={st.key}
+              style={{ width: '100mm', height: '50mm' }}
+              className="sticker-label bg-white text-slate-900 border border-dashed border-slate-400 print:border-slate-500 rounded-sm p-[3mm] flex items-center justify-between gap-[3mm] overflow-hidden shrink-0"
+            >
+              <div className="flex-1 min-w-0 h-full flex flex-col justify-between">
+                <div>
+                  <div className="text-[8.5pt] font-semibold text-slate-500 truncate">
+                    {settings.projectName}
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 mt-0.5">
+                    <span className="text-[11pt] font-bold font-mono tabular-nums text-slate-900">
+                      {st.partId}
+                    </span>
+                    <span className="text-[9pt] font-semibold text-blue-700 truncate">
+                      {st.tagSystem}
+                    </span>
+                  </div>
+                  <div className="text-[9.5pt] font-semibold text-slate-800 truncate mt-0.5">
+                    {st.partLabel}
+                  </div>
+                </div>
+
+                <div className="space-y-0.5 border-t border-slate-200 pt-1 text-[8.5pt] font-mono tabular-nums">
+                  <div className="font-semibold text-slate-900 truncate">
+                    {st.sizeText}
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Flange: {st.flangeType}</span>
+                    <span>{st.gaugeLabel}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-[32mm] h-[32mm] shrink-0 flex flex-col items-center justify-center border border-slate-200 rounded-sm bg-white p-1">
+                {qrDataUrls[st.key] ? (
+                  <img
+                    src={qrDataUrls[st.key]}
+                    alt={`QR ${st.partId}`}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <span className="text-[8px] font-mono text-slate-400">QR</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
