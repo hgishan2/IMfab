@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -53,6 +54,7 @@ function getGeminiClient(): GoogleGenAI {
 
 async function createServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -131,11 +133,11 @@ async function createServer() {
         `Analyze this HVAC mechanical ductwork drawing (${fileName}${body.pageNumber ? `, page ${body.pageNumber}` : ''}) for sheet-metal fabrication takeoff.`,
         dxfContext,
         `Instructions:`,
-        `1. Identify every rectangular ductwork run and fitting visible in the drawing, schedule tables, or DXF annotations (e.g., 600x400, 500x300, lengths in mm, 90° radius elbows, square elbows, concentric/eccentric reducers/transitions, offsets, and end caps).`,
+        `1. Identify every rectangular and round/spiral ductwork run and fitting visible in the drawing, schedule tables, or DXF annotations (e.g., 600x400, Ø315, lengths in mm, radius/square elbows, square-to-round transitions, concentric/eccentric reducers, offsets, branch shoes/tees/saddles, and end caps).`,
         `2. Convert any imperial dimensions (inches/feet) to millimeters (1 inch = 25.4 mm, rounded to nearest 5 or 10 mm) if the drawing uses imperial units, or preserve metric mm directly.`,
-        `3. Report the FULL measured or annotated run length for each Straight Duct (do NOT pre-split straight runs; the application applies the ${maxLen} mm Max Duct Length rule downstream).`,
-        `4. For transitions/reducers, populate width1 x depth1 (larger inlet) and width2 x depth2 (smaller outlet). For straight ducts, elbows, and caps, set width2 = width1 and depth2 = depth1.`,
-        `5. Use only these exact fittingType values: "Straight Duct", "Radius Elbow 90°", "Square Elbow", "Concentric Reducer", "Eccentric Reducer", "Offset", "End Cap".`,
+        `3. Report the FULL measured or annotated run length for each Straight Duct or Round Straight run (do NOT pre-split straight runs; the application applies the ${maxLen} mm Max Duct Length rule downstream).`,
+        `4. For rectangular transitions/reducers, populate width1 x depth1 (larger inlet) and width2 x depth2 (smaller outlet). For round fittings, set width1 = depth1 = inlet diameter Ø1, and width2 = depth2 = outlet/branch diameter Ø2. For Square-to-Round, set width1 x depth1 (rectangular end) and width2 = depth2 = round diameter Ø2.`,
+        `5. Use only these exact fittingType values: "Straight Duct", "Radius Elbow", "Square Elbow", "Square-to-Round", "Concentric Reducer", "Eccentric Reducer", "Offset", "Branch / Shoe", "End Cap", "Round Straight", "Round Elbow", "Round Reducer", "Round Tee / Lateral", "Round Saddle Tap", "Round End Cap".`,
         `6. If a dimension or length is not explicitly labeled on an elbow or transition, provide a realistic HVAC engineering estimate (e.g. throat radius 150-300 mm for elbows, 450-600 mm length for reducers, 1200 mm for unannotated straight segments) and note it in the item's notes field.`,
       ]
         .filter(Boolean)
@@ -174,19 +176,19 @@ async function createServer() {
                     fittingType: {
                       type: Type.STRING,
                       description:
-                        'One of: Straight Duct, Radius Elbow 90°, Square Elbow, Concentric Reducer, Eccentric Reducer, Offset, End Cap.',
+                        'One of: Straight Duct, Radius Elbow, Square Elbow, Square-to-Round, Concentric Reducer, Eccentric Reducer, Offset, Branch / Shoe, End Cap, Round Straight, Round Elbow, Round Reducer, Round Tee / Lateral, Round Saddle Tap, Round End Cap.',
                     },
-                    width1: { type: Type.INTEGER, description: 'Primary width in mm.' },
-                    depth1: { type: Type.INTEGER, description: 'Primary depth in mm.' },
-                    width2: { type: Type.INTEGER, description: 'Secondary width in mm.' },
-                    depth2: { type: Type.INTEGER, description: 'Secondary depth in mm.' },
+                    width1: { type: Type.INTEGER, description: 'Primary width or round diameter Ø1 in mm.' },
+                    depth1: { type: Type.INTEGER, description: 'Primary depth or round diameter Ø1 in mm.' },
+                    width2: { type: Type.INTEGER, description: 'Secondary width or round diameter Ø2 in mm.' },
+                    depth2: { type: Type.INTEGER, description: 'Secondary depth or round diameter Ø2 in mm.' },
                     lengthOrRadius: {
                       type: Type.INTEGER,
-                      description: 'Full run length in mm for ducts/reducers/offsets, or throat radius in mm for radius elbows.',
+                      description: 'Full run length in mm for ducts/reducers/offsets, or radius in mm for elbows.',
                     },
                     angle: {
                       type: Type.INTEGER,
-                      description: 'Angle in degrees (90 for elbows, 15-60 for offsets, 0 otherwise).',
+                      description: 'Angle in degrees (e.g. 45/90 for elbows, 15-60 for offsets/laterals, 0 otherwise).',
                     },
                     quantity: { type: Type.INTEGER, description: 'Count of identical runs or fittings (>= 1).' },
                     confidence: {
@@ -236,7 +238,10 @@ async function createServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -253,7 +258,7 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`IMfab server listening on http://0.0.0.0:${PORT}`);
   });
 }

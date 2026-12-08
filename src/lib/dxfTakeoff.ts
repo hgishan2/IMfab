@@ -290,15 +290,31 @@ export function extractDxfTakeoffLocally(
     if (!raw) continue;
 
     const dimMatches = Array.from(raw.matchAll(/(\d{2,4})\s*[xX×]\s*(\d{2,4})/g));
-    if (dimMatches.length === 0) continue;
+    const diaMatches = Array.from(raw.matchAll(/(?:Ø|DIA|ø)\s*(\d{2,4})/g));
+    if (dimMatches.length === 0 && diaMatches.length === 0) continue;
 
     const upper = raw.toUpperCase();
-    const w1 = Math.max(50, Number(dimMatches[0][1]) || 400);
-    const d1 = Math.max(50, Number(dimMatches[0][2]) || 250);
-    const w2 =
-      dimMatches.length > 1 ? Math.max(50, Number(dimMatches[1][1]) || w1) : w1;
-    const d2 =
-      dimMatches.length > 1 ? Math.max(50, Number(dimMatches[1][2]) || d1) : d1;
+    const hasRect = dimMatches.length > 0;
+    const hasDia = diaMatches.length > 0;
+
+    let w1 = hasRect ? Math.max(50, Number(dimMatches[0][1]) || 400) : Math.max(80, Number(diaMatches[0][1]) || 315);
+    let d1 = hasRect ? Math.max(50, Number(dimMatches[0][2]) || 250) : w1;
+    let w2 =
+      dimMatches.length > 1
+        ? Math.max(50, Number(dimMatches[1][1]) || w1)
+        : hasRect && hasDia
+          ? Math.max(80, Number(diaMatches[0][1]) || w1)
+          : diaMatches.length > 1
+            ? Math.max(80, Number(diaMatches[1][1]) || w1)
+            : w1;
+    let d2 =
+      dimMatches.length > 1
+        ? Math.max(50, Number(dimMatches[1][2]) || d1)
+        : hasRect && hasDia
+          ? w2
+          : diaMatches.length > 1
+            ? w2
+            : d1;
 
     const tagMatch = upper.match(/\b((?:SA|RA|EA|OA|FA|MA|TE)[-\s]?\d{1,3})\b/);
     const layerPrefix = parsed.texts[i].layer.toUpperCase().includes('RA')
@@ -308,44 +324,84 @@ export function extractDxfTakeoffLocally(
         : 'SA-01';
     const tagSystem = tagMatch ? tagMatch[1].replace(/\s+/, '-') : layerPrefix;
 
-    let fittingType: FittingType = 'Straight Duct';
-    if (upper.includes('SQUARE') && upper.includes('ELBOW')) {
+    let fittingType: FittingType = hasRect ? 'Straight Duct' : 'Round Straight';
+    if (hasRect && hasDia && (upper.includes('SQ') || upper.includes('ROUND') || upper.includes('TRANS') || upper.includes('->') || upper.includes('TO'))) {
+      fittingType = 'Square-to-Round';
+    } else if (!hasRect && hasDia) {
+      if (upper.includes('ELBOW') || upper.includes('BEND')) {
+        fittingType = 'Round Elbow';
+      } else if (upper.includes('RED') || upper.includes('TRANS') || upper.includes('CONE') || diaMatches.length > 1) {
+        fittingType = 'Round Reducer';
+      } else if (upper.includes('TEE') || upper.includes('LATERAL') || upper.includes('WYE')) {
+        fittingType = 'Round Tee / Lateral';
+      } else if (upper.includes('SADDLE') || upper.includes('TAP')) {
+        fittingType = 'Round Saddle Tap';
+      } else if (upper.includes('END CAP') || upper.includes('ENDCAP') || upper.includes('CAP')) {
+        fittingType = 'Round End Cap';
+      } else {
+        fittingType = 'Round Straight';
+      }
+    } else if (upper.includes('SQUARE') && upper.includes('ELBOW')) {
       fittingType = 'Square Elbow';
     } else if (upper.includes('ELBOW') || upper.includes('BEND')) {
-      fittingType = 'Radius Elbow 90°';
+      fittingType = 'Radius Elbow';
     } else if (upper.includes('ECC') && (upper.includes('RED') || upper.includes('TRANS'))) {
       fittingType = 'Eccentric Reducer';
     } else if (upper.includes('REDUCER') || upper.includes('TRANS') || dimMatches.length > 1) {
       fittingType = 'Concentric Reducer';
     } else if (upper.includes('OFFSET')) {
       fittingType = 'Offset';
+    } else if (upper.includes('SHOE') || upper.includes('BRANCH') || upper.includes('TAP')) {
+      fittingType = 'Branch / Shoe';
     } else if (upper.includes('END CAP') || upper.includes('ENDCAP')) {
       fittingType = 'End Cap';
     }
 
     const lenMatch = raw.match(/\bL\s*[=:]?\s*(\d{2,5})\b/i);
     const radMatch = raw.match(/\bR\s*[=:]?\s*(\d{2,4})\b/i);
+    const angMatch = raw.match(/(\d{2,3})\s*(?:DEG|°)/i);
     const qtyMatch = raw.match(/\b(?:QTY|NO|NOS)\s*[=:]?\s*(\d{1,3})\b/i);
 
     let lengthOrRadius = defaultLengthMm;
-    if (fittingType === 'Radius Elbow 90°') {
+    if (fittingType === 'Radius Elbow') {
       lengthOrRadius = radMatch ? Math.max(80, Number(radMatch[1])) : 250;
-    } else if (fittingType === 'Concentric Reducer' || fittingType === 'Eccentric Reducer' || fittingType === 'Offset') {
+    } else if (fittingType === 'Round Elbow') {
+      lengthOrRadius = radMatch ? Math.max(120, Number(radMatch[1])) : Math.round(w1 * 1.25);
+    } else if (
+      fittingType === 'Concentric Reducer' ||
+      fittingType === 'Eccentric Reducer' ||
+      fittingType === 'Square-to-Round' ||
+      fittingType === 'Round Reducer' ||
+      fittingType === 'Offset'
+    ) {
       lengthOrRadius = lenMatch ? Math.max(150, Number(lenMatch[1])) : 500;
-    } else if (fittingType === 'End Cap') {
+    } else if (fittingType === 'End Cap' || fittingType === 'Round End Cap') {
       lengthOrRadius = 35;
     } else if (fittingType === 'Square Elbow') {
       lengthOrRadius = 100;
+    } else if (fittingType === 'Branch / Shoe' || fittingType === 'Round Saddle Tap') {
+      lengthOrRadius = lenMatch ? Math.max(120, Number(lenMatch[1])) : 220;
     } else {
       lengthOrRadius = lenMatch ? Math.max(100, Number(lenMatch[1])) : defaultLengthMm;
     }
 
+    const parsedAngle = angMatch ? Number(angMatch[1]) : undefined;
     const angle =
-      fittingType === 'Radius Elbow 90°' || fittingType === 'Square Elbow'
-        ? 90
+      fittingType === 'Radius Elbow' ||
+      fittingType === 'Square Elbow' ||
+      fittingType === 'Round Elbow'
+        ? parsedAngle || 90
         : fittingType === 'Offset'
-          ? 30
-          : 0;
+          ? parsedAngle || 30
+          : fittingType === 'Branch / Shoe' || fittingType === 'Round Tee / Lateral'
+            ? parsedAngle || 45
+            : 0;
+
+    if (fittingType === 'Round Straight' || fittingType === 'Round Elbow' || fittingType === 'Round End Cap') {
+      d1 = w1;
+      w2 = w1;
+      d2 = w1;
+    }
 
     const dedupeKey = `${tagSystem}|${fittingType}|${w1}x${d1}|${w2}x${d2}|${lengthOrRadius}`;
     if (seen.has(dedupeKey)) continue;
@@ -368,12 +424,15 @@ export function extractDxfTakeoffLocally(
     });
 
     // If annotation explicitly mentions "+ END CAP" alongside a straight run, extract the End Cap too
-    if (fittingType === 'Straight Duct' && (upper.includes('+ END CAP') || upper.includes('+END CAP'))) {
+    if (
+      (fittingType === 'Straight Duct' || fittingType === 'Round Straight') &&
+      (upper.includes('+ END CAP') || upper.includes('+END CAP'))
+    ) {
       rows.push({
         tempId: `dxf-local-cap-${Date.now()}-${rows.length}`,
         selected: true,
         tagSystem,
-        fittingType: 'End Cap',
+        fittingType: fittingType === 'Round Straight' ? 'Round End Cap' : 'End Cap',
         width1: w1,
         depth1: d1,
         width2: w1,

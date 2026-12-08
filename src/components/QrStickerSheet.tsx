@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { DuctItem, FabricationSettings } from '../types/duct';
-import { getGaugeSpec } from '../lib/constants';
+import { getGaugeSpec, isRoundFittingType } from '../lib/constants';
 import { unfoldDuctItem } from '../lib/unfolding';
 
 interface QrStickerSheetProps {
@@ -33,10 +33,18 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
 
     for (const item of items) {
       const qty = Math.max(1, item.quantity);
-      const sizeBase =
-        item.width2 !== item.width1 || item.depth2 !== item.depth1
-          ? `${item.width1}×${item.depth1} → ${item.width2}×${item.depth2} · L${item.lengthOrRadius}`
-          : `${item.width1}×${item.depth1} · ${item.fittingType === 'Radius Elbow 90°' ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
+      const isRadiusElbow =
+        item.fittingType === 'Radius Elbow' ||
+        item.fittingType === 'Radius Elbow 90°' ||
+        item.fittingType === 'Round Elbow';
+      const dimPart = isRoundFittingType(item.fittingType)
+        ? `Ø${item.width1}${item.width2 !== item.width1 ? ` → Ø${item.width2}` : ''}`
+        : item.fittingType === 'Square-to-Round'
+          ? `${item.width1}×${item.depth1} → Ø${item.width2}`
+          : item.width2 !== item.width1 || item.depth2 !== item.depth1
+            ? `${item.width1}×${item.depth1} → ${item.width2}×${item.depth2}`
+            : `${item.width1}×${item.depth1}`;
+      const sizeBase = `${dimPart} · ${isRadiusElbow ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
 
       if (granularity === 'item') {
         for (let q = 1; q <= qty; q++) {

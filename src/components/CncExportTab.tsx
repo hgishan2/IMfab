@@ -11,8 +11,8 @@ import {
   QrCode,
 } from 'lucide-react';
 import { DuctItem, FabricationSettings, QuotationConfig } from '../types/duct';
-import { getGaugeSpec } from '../lib/constants';
-import { runSheetNesting } from '../lib/nesting';
+import { getGaugeSpec, isRoundFittingType } from '../lib/constants';
+import { NestingResult, runSheetNesting } from '../lib/nesting';
 import {
   generateAllSheetsDxfZip,
   generateAllSheetsGCodeZip,
@@ -30,6 +30,7 @@ interface CncExportTabProps {
   items: DuctItem[];
   settings: FabricationSettings;
   quote: QuotationConfig;
+  nesting?: NestingResult;
   onChangeQuote: (next: QuotationConfig) => void;
 }
 
@@ -37,9 +38,14 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   items,
   settings,
   quote,
+  nesting: externalNesting,
   onChangeQuote,
 }) => {
-  const nesting = useMemo(() => runSheetNesting(items, settings), [items, settings]);
+  const fallbackNesting = useMemo(
+    () => (externalNesting ? null : runSheetNesting(items, settings)),
+    [externalNesting, items, settings]
+  );
+  const nesting = externalNesting ?? fallbackNesting!;
   const cornerSummary = useMemo(
     () => computeCornerRequirements(items, settings),
     [items, settings]
@@ -691,10 +697,15 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                         <td className="py-2 px-3 font-medium">{item.tagSystem}</td>
                         <td className="py-2 px-3">{item.fittingType}</td>
                         <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {item.width1}×{item.depth1}
-                          {item.width2 !== item.width1 || item.depth2 !== item.depth1
-                            ? ` → ${item.width2}×${item.depth2}`
-                            : ''}{' '}
+                          {isRoundFittingType(item.fittingType)
+                            ? `Ø${item.width1}${item.width2 !== item.width1 ? ` → Ø${item.width2}` : ''}`
+                            : item.fittingType === 'Square-to-Round'
+                              ? `${item.width1}×${item.depth1} → Ø${item.width2}`
+                              : `${item.width1}×${item.depth1}${
+                                  item.width2 !== item.width1 || item.depth2 !== item.depth1
+                                    ? ` → ${item.width2}×${item.depth2}`
+                                    : ''
+                                }`}{' '}
                           · L/R:{item.lengthOrRadius}
                         </td>
                         <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-400">
@@ -725,6 +736,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
           items={items}
           settings={settings}
           quote={quote}
+          nesting={nesting}
           onChangeQuote={onChangeQuote}
         />
       )}

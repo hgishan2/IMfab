@@ -1,5 +1,5 @@
 import { DuctItem, FabricationSettings, FittingType } from '../types/duct';
-import { FITTING_TYPES } from './constants';
+import { isRoundFittingType, normalizeFittingType } from './constants';
 
 export interface ExtractedTakeoffRow {
   tempId: string;
@@ -33,8 +33,12 @@ export function previewMaxLengthSplit(
   const qty = Math.max(1, row.quantity);
   const len = Math.max(50, row.lengthOrRadius);
   const maxLen = Math.max(300, maxDuctLengthMm);
+  const normalized = normalizeFittingType(row.fittingType);
 
-  if (row.fittingType !== 'Straight Duct' || len <= maxLen) {
+  if (
+    (normalized !== 'Straight Duct' && normalized !== 'Round Straight') ||
+    len <= maxLen
+  ) {
     return {
       pieces: [{ lengthMm: len, quantity: qty, note: '' }],
       wasSplit: false,
@@ -80,9 +84,8 @@ export function expandTakeoffRowsToDuctItems(
 
   for (const row of rows) {
     if (!row.selected) continue;
-    const validFitting: FittingType = FITTING_TYPES.includes(row.fittingType)
-      ? row.fittingType
-      : 'Straight Duct';
+    const validFitting = normalizeFittingType(row.fittingType);
+    const isRound = isRoundFittingType(validFitting);
 
     const split = previewMaxLengthSplit(
       {
@@ -94,18 +97,28 @@ export function expandTakeoffRowsToDuctItems(
     );
 
     for (const piece of split.pieces) {
+      const w1 = Math.max(50, Math.round(row.width1));
+      const d1 = isRound ? w1 : Math.max(50, Math.round(row.depth1));
+      const w2 = Math.max(50, Math.round(row.width2 || w1));
+      const d2 =
+        isRound || validFitting === 'Square-to-Round'
+          ? w2
+          : Math.max(50, Math.round(row.depth2 || d1));
+
       out.push({
         tagSystem: row.tagSystem || 'SA-01',
         fittingType: validFitting,
-        width1: Math.max(50, Math.round(row.width1)),
-        depth1: Math.max(50, Math.round(row.depth1)),
-        width2: Math.max(50, Math.round(row.width2 || row.width1)),
-        depth2: Math.max(50, Math.round(row.depth2 || row.depth1)),
+        width1: w1,
+        depth1: d1,
+        width2: w2,
+        depth2: d2,
         lengthOrRadius: piece.lengthMm,
         angle: Math.round(row.angle || 0),
         flangeType: settings.defaultFlangeType,
         gauge: settings.defaultGauge,
         quantity: piece.quantity,
+        foldLayoutMode: validFitting === 'Straight Duct' ? 'auto' : undefined,
+        goreCount: validFitting === 'Round Elbow' ? 5 : undefined,
         notes: [row.notes, piece.note].filter(Boolean).join(' · '),
       });
     }

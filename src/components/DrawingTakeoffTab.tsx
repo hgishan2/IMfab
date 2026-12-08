@@ -19,7 +19,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { DuctItem, FabricationSettings, FittingType } from '../types/duct';
-import { FITTING_TYPES } from '../lib/constants';
+import { FITTING_TYPES, normalizeFittingType } from '../lib/constants';
 import {
   extractDxfTakeoffLocally,
   parseDxfDocument,
@@ -323,9 +323,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
       const rawItems = Array.isArray(data.items) ? data.items : [];
       const mapped: ExtractedTakeoffRow[] = rawItems.map(
         (it: Record<string, unknown>, idx: number) => {
-          const ft = FITTING_TYPES.includes(it.fittingType as FittingType)
-            ? (it.fittingType as FittingType)
-            : 'Straight Duct';
+          const ft = normalizeFittingType(String(it.fittingType || 'Straight Duct'));
           const w1 = Math.max(50, Number(it.width1) || 400);
           const d1 = Math.max(50, Number(it.depth1) || 250);
           return {

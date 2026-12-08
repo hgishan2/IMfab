@@ -67,6 +67,14 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
             <span>Blank: {activePart.bboxWidth} × {activePart.bboxHeight} mm</span>
+            {activePart.foldTypeLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                  {activePart.foldTypeLabel}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>Area: {(activePart.grossAreaMm2 / 1_000_000).toFixed(3)} m²</span>
             <span aria-hidden="true">·</span>

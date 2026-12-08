@@ -7,7 +7,7 @@ import {
   QuotationConfig,
 } from '../types/duct';
 import { getGaugeSpec } from '../lib/constants';
-import { runSheetNesting } from '../lib/nesting';
+import { NestingResult, runSheetNesting } from '../lib/nesting';
 import { computeCornerRequirements, summarizeDuctItem } from '../lib/unfolding';
 import { triggerFileDownload } from '../lib/exporters';
 
@@ -15,6 +15,7 @@ interface QuotationPanelProps {
   items: DuctItem[];
   settings: FabricationSettings;
   quote: QuotationConfig;
+  nesting?: NestingResult;
   onChangeQuote: (next: QuotationConfig) => void;
 }
 
@@ -32,9 +33,14 @@ export const QuotationPanel: React.FC<QuotationPanelProps> = ({
   items,
   settings,
   quote,
+  nesting: externalNesting,
   onChangeQuote,
 }) => {
-  const nesting = useMemo(() => runSheetNesting(items, settings), [items, settings]);
+  const fallbackNesting = useMemo(
+    () => (externalNesting ? null : runSheetNesting(items, settings)),
+    [externalNesting, items, settings]
+  );
+  const nesting = externalNesting ?? fallbackNesting!;
   const cornerSummary = useMemo(
     () => computeCornerRequirements(items, settings),
     [items, settings]
@@ -567,7 +573,7 @@ export const QuotationPanel: React.FC<QuotationPanelProps> = ({
                   <tr key={r.gaugeId}>
                     <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
                       {quote.basis === 'sqm'
-                        ? `Rectangular Ductwork Fabrication — ${r.label}`
+                        ? `HVAC Ductwork Fabrication — ${r.label}`
                         : `Sheet Stock Supply & Cutting (${settings.sheetLengthMm}×${settings.sheetWidthMm} mm) — ${r.label}`}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums">

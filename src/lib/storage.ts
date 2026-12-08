@@ -2,6 +2,7 @@ import {
   DuctItem,
   FabricationSettings,
   InterfaceMode,
+  ManualNestLayout,
   QuotationConfig,
   SavedJobRecord,
   WorkspaceBackupPayload,
@@ -10,6 +11,7 @@ import {
   DEFAULT_QUOTATION_CONFIG,
   DEFAULT_SETTINGS,
   INITIAL_CUTTING_LIST,
+  normalizeFittingType,
 } from './constants';
 
 const DB_NAME = 'imfab_offline_db';
@@ -90,6 +92,45 @@ export function normalizeQuote(
       ...DEFAULT_QUOTATION_CONFIG.ratePerSheetByGauge,
       ...(raw.ratePerSheetByGauge ?? {}),
     },
+  };
+}
+
+export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((entry, idx) => {
+    const it = (entry ?? {}) as Partial<DuctItem>;
+    const fittingType = normalizeFittingType(it.fittingType);
+    return {
+      id: typeof it.id === 'string' && it.id ? it.id : `item-${Date.now()}-${idx}`,
+      itemNo: typeof it.itemNo === 'number' && it.itemNo > 0 ? it.itemNo : idx + 1,
+      tagSystem: typeof it.tagSystem === 'string' ? it.tagSystem : 'SA-01 Supply',
+      fittingType,
+      width1: Math.max(40, Number(it.width1) || 400),
+      depth1: Math.max(40, Number(it.depth1) || 300),
+      width2: Math.max(40, Number(it.width2) || Number(it.width1) || 400),
+      depth2: Math.max(40, Number(it.depth2) || Number(it.depth1) || 300),
+      lengthOrRadius: Math.max(20, Number(it.lengthOrRadius) || 1200),
+      angle: Number.isFinite(Number(it.angle)) ? Number(it.angle) : 0,
+      flangeType: typeof it.flangeType === 'string' && it.flangeType ? it.flangeType : 'TDC/TDF',
+      gauge: typeof it.gauge === 'string' && it.gauge ? it.gauge : '22G',
+      quantity: Math.max(1, Number(it.quantity) || 1),
+      foldLayoutMode: it.foldLayoutMode,
+      offsetDirection: it.offsetDirection,
+      goreCount: it.goreCount,
+      notes: typeof it.notes === 'string' ? it.notes : undefined,
+    };
+  });
+}
+
+function normalizeManualLayout(raw: unknown): ManualNestLayout | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<ManualNestLayout>;
+  if (typeof obj.partsSignature !== 'string' || !Array.isArray(obj.placements)) {
+    return null;
+  }
+  return {
+    partsSignature: obj.partsSignature,
+    placements: obj.placements,
   };
 }
 
@@ -287,7 +328,8 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
           ...j,
           settings: normalizeSettings(j.settings),
           quote: normalizeQuote(j.quote),
-          items: Array.isArray(j.items) ? j.items : [],
+          items: normalizeCuttingItems(j.items),
+          manualNestLayout: normalizeManualLayout(j.manualNestLayout),
         }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -377,9 +419,10 @@ export function parseWorkspaceBackup(rawJson: string): {
           typeof rec.updatedAt === 'string' && rec.updatedAt
             ? rec.updatedAt
             : new Date().toISOString(),
-        items: rec.items as DuctItem[],
+        items: normalizeCuttingItems(rec.items),
         settings,
         quote: normalizeQuote(rec.quote),
+        manualNestLayout: normalizeManualLayout(rec.manualNestLayout),
       };
     });
 
@@ -404,9 +447,10 @@ export function parseWorkspaceBackup(rawJson: string): {
           ? parsed.name.trim()
           : settings.projectName || 'Imported Job',
       updatedAt: new Date().toISOString(),
-      items: parsed.items as DuctItem[],
+      items: normalizeCuttingItems(parsed.items),
       settings,
       quote: normalizeQuote(parsed.quote as Partial<QuotationConfig> | undefined),
+      manualNestLayout: normalizeManualLayout(parsed.manualNestLayout),
     };
     return {
       jobs: [singleJob],

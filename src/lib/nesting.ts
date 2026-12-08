@@ -1384,3 +1384,332 @@ export function runSheetNesting(
     materialWeightSavedKg,
   };
 }
+
+/**
+ * Deterministic fingerprint of unfolded part instances for syncing manual overrides
+ */
+export function computePartsSignature(
+  items: DuctItem[],
+  settings: FabricationSettings
+): string {
+  const tokens: string[] = [
+    `g=${settings.groupByGauge ? 1 : 0}`,
+    `s=${settings.seamType}`,
+  ];
+  for (const it of items) {
+    const parts = unfoldDuctItem(it, settings);
+    const qty = Math.max(1, it.quantity);
+    for (const p of parts) {
+      tokens.push(
+        `${p.partId}:${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}:${p.gauge}:${p.quantityPerFitting * qty}`
+      );
+    }
+  }
+  return tokens.join('|');
+}
+
+/**
+ * Computes transformed contour, bend lines, and bounding box for a placed part at (x, y, rotationDeg)
+ */
+export function transformPlacedInstance(
+  part: FlatPatternPart,
+  instanceId: string,
+  x: number,
+  y: number,
+  rotationDeg: 0 | 90 | 180 | 270
+): NestedPartInstance {
+  const { w, h } = getRotatedDimensions(part.bboxWidth, part.bboxHeight, rotationDeg);
+  const rx = Number(x.toFixed(1));
+  const ry = Number(y.toFixed(1));
+
+  const transformedContour = part.outerContour.map((p) =>
+    translatePoint(rotatePoint(p, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry)
+  );
+  const transformedBendLines = part.bendLines.map((bl) => ({
+    ...bl,
+    p1: translatePoint(rotatePoint(bl.p1, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry),
+    p2: translatePoint(rotatePoint(bl.p2, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry),
+  }));
+
+  return {
+    instanceId,
+    part,
+    x: rx,
+    y: ry,
+    rotationDeg,
+    placedWidth: Number(w.toFixed(2)),
+    placedHeight: Number(h.toFixed(2)),
+    transformedContour,
+    transformedBendLines,
+  };
+}
+
+/**
+ * Validates sheet boundary margins and minimum kerf clearance for all parts on a sheet
+ */
+export function validateSheetPartPlacements(
+  sheet: NestedSheet,
+  marginMm: number,
+  kerfMm: number
+): Record<string, { outOfBounds: boolean; overlappingIds: string[] }> {
+  const margin = Math.max(0, marginMm);
+  const kerf = Math.max(0, kerfMm);
+  const kerfSq = Math.max(0, kerf * kerf - 0.05);
+
+  const built: PlacedPolygon[] = sheet.parts.map((inst) => {
+    const variant = buildShapeVariant(inst.part, inst.rotationDeg);
+    return {
+      aabb: {
+        minX: inst.x,
+        minY: inst.y,
+        maxX: inst.x + inst.placedWidth,
+        maxY: inst.y + inst.placedHeight,
+      },
+      poly: inst.transformedContour,
+      edgeAabbs: variant.edgeAabbs,
+      variant,
+      dx: inst.x,
+      dy: inst.y,
+      instance: inst,
+    };
+  });
+
+  const conflicts: Record<string, { outOfBounds: boolean; overlappingIds: string[] }> = {};
+  for (let i = 0; i < built.length; i++) {
+    const cur = built[i];
+    const outOfBounds =
+      cur.aabb.minX < margin - 0.5 ||
+      cur.aabb.minY < margin - 0.5 ||
+      cur.aabb.maxX > sheet.sheetLengthMm - margin + 0.5 ||
+      cur.aabb.maxY > sheet.sheetWidthMm - margin + 0.5;
+
+    const overlappingIds: string[] = [];
+    for (let j = 0; j < built.length; j++) {
+      if (i === j) continue;
+      const other = built[j];
+      const clear = variantHasClearanceAgainstPlaced(
+        cur.variant,
+        cur.dx,
+        cur.dy,
+        cur.aabb,
+        other,
+        kerf,
+        kerfSq
+      );
+      if (!clear) {
+        overlappingIds.push(other.instance.instanceId);
+      }
+    }
+
+    conflicts[cur.instance.instanceId] = { outOfBounds, overlappingIds };
+  }
+
+  return conflicts;
+}
+
+/**
+ * Recomputes per-sheet and global utilization, scrap %, weight, and savings metrics
+ * from an arbitrary (e.g., manually edited) NestedSheet[] layout
+ */
+export function recomputeNestingFromSheets(
+  rawSheets: NestedSheet[],
+  settings: FabricationSettings,
+  baselineRef?: Pick<NestingResult, 'baselineSheets' | 'baselineUtilizationPct' | 'baselineScrapPct'>
+): NestingResult {
+  const bedX = Math.max(settings.sheetLengthMm, settings.sheetWidthMm);
+  const bedY = Math.min(settings.sheetLengthMm, settings.sheetWidthMm);
+  const grossSheetAreaMm2 = bedX * bedY;
+
+  const nonEmptySheets = rawSheets.filter(
+    (sh) => sh.parts.length > 0 || sh.oversizedParts.length > 0
+  );
+
+  let totalPartsPlaced = 0;
+  let oversizedPartsCount = 0;
+  let totalUsedAreaMm2 = 0;
+  let totalPartsWeightKg = 0;
+  let totalGrossSheetWeightKg = 0;
+
+  const sheets: NestedSheet[] = nonEmptySheets.map((sh, idx) => {
+    const sheetIndex = idx + 1;
+    const instances = sh.parts;
+    const usedAreaMm2 = instances.reduce((acc, inst) => acc + inst.part.grossAreaMm2, 0);
+    const utilPct = Math.min(100, (usedAreaMm2 / grossSheetAreaMm2) * 100);
+    const scrapPct = Math.max(0, 100 - utilPct);
+    const partsWeight = instances.reduce((acc, inst) => acc + inst.part.weightKg, 0);
+
+    const uniqueGauges = Array.from(new Set(instances.map((i) => i.part.gauge)));
+    const sheetGauge: GaugeType | 'MIXED' =
+      uniqueGauges.length === 1
+        ? uniqueGauges[0]
+        : uniqueGauges.length === 0
+          ? sh.gauge
+          : 'MIXED';
+    const fallbackGauge: GaugeType =
+      sheetGauge === 'MIXED' ? settings.defaultGauge : sheetGauge;
+    const sheetGrossWeightKg =
+      (grossSheetAreaMm2 / 1_000_000) * getGaugeSpec(fallbackGauge, settings).kgPerSqM;
+
+    totalPartsPlaced += instances.length;
+    oversizedPartsCount += sh.oversizedParts.length;
+    totalUsedAreaMm2 += usedAreaMm2;
+    totalPartsWeightKg += partsWeight;
+    totalGrossSheetWeightKg += sheetGrossWeightKg;
+
+    return {
+      ...sh,
+      sheetIndex,
+      sheetId: `SH-${String(sheetIndex).padStart(2, '0')}-${sheetGauge}`,
+      gauge: sheetGauge,
+      sheetWidthMm: bedY,
+      sheetLengthMm: bedX,
+      usedAreaMm2,
+      grossSheetAreaMm2,
+      utilizationPct: Number(utilPct.toFixed(1)),
+      scrapPct: Number(scrapPct.toFixed(1)),
+      totalWeightKg: Number(partsWeight.toFixed(2)),
+    };
+  });
+
+  const totalSheetAreaMm2 = sheets.length * grossSheetAreaMm2;
+  const overallUtil = totalSheetAreaMm2 > 0 ? (totalUsedAreaMm2 / totalSheetAreaMm2) * 100 : 0;
+  const scrapPct = sheets.length > 0 ? Math.max(0, 100 - overallUtil) : 0;
+
+  const baselineSheets = Math.max(sheets.length, baselineRef?.baselineSheets ?? sheets.length);
+  const baselineSheetAreaMm2 = baselineSheets * grossSheetAreaMm2;
+  const baselineUtil =
+    baselineSheetAreaMm2 > 0 ? (totalUsedAreaMm2 / baselineSheetAreaMm2) * 100 : 0;
+  const baselineScrap = baselineSheets > 0 ? Math.max(0, 100 - baselineUtil) : 0;
+  const baselineGrossWeightKg =
+    (baselineSheetAreaMm2 / 1_000_000) * getGaugeSpec(settings.defaultGauge, settings).kgPerSqM;
+
+  const sheetsSaved = Math.max(0, baselineSheets - sheets.length);
+  const scrapReductionPctPts = Math.max(0, Number((baselineScrap - scrapPct).toFixed(1)));
+  const scrapAreaSavedSqM = Number(
+    ((sheetsSaved * grossSheetAreaMm2) / 1_000_000).toFixed(2)
+  );
+  const materialWeightSavedKg = Math.max(
+    0,
+    Number((baselineGrossWeightKg - totalGrossSheetWeightKg).toFixed(1))
+  );
+
+  return {
+    sheets,
+    totalSheets: sheets.length,
+    totalPartsPlaced,
+    oversizedPartsCount,
+    overallUtilizationPct: Number(overallUtil.toFixed(1)),
+    scrapPct: Number(scrapPct.toFixed(1)),
+    totalUsedAreaSqM: Number((totalUsedAreaMm2 / 1_000_000).toFixed(2)),
+    totalSheetAreaSqM: Number((totalSheetAreaMm2 / 1_000_000).toFixed(2)),
+    totalPartsWeightKg: Number(totalPartsWeightKg.toFixed(2)),
+    totalGrossSheetWeightKg: Number(totalGrossSheetWeightKg.toFixed(2)),
+    winningAlgorithm: 'Manual Interactive Layout',
+    baselineSheets,
+    baselineUtilizationPct: Number(baselineUtil.toFixed(1)),
+    baselineScrapPct: Number(baselineScrap.toFixed(1)),
+    scrapReductionPctPts,
+    sheetsSaved,
+    scrapAreaSavedSqM,
+    materialWeightSavedKg,
+  };
+}
+
+export function extractManualNestLayout(
+  sheets: NestedSheet[],
+  partsSignature: string
+) {
+  const placements = sheets.flatMap((sh) =>
+    sh.parts.map((inst) => ({
+      instanceId: inst.instanceId,
+      sheetIndex: sh.sheetIndex,
+      sheetGauge: sh.gauge,
+      x: inst.x,
+      y: inst.y,
+      rotationDeg: inst.rotationDeg,
+    }))
+  );
+  return { partsSignature, placements };
+}
+
+export function applyManualNestLayout(
+  autoResult: NestingResult,
+  manualLayout: {
+    partsSignature: string;
+    placements: {
+      instanceId: string;
+      sheetIndex: number;
+      sheetGauge: GaugeType | 'MIXED';
+      x: number;
+      y: number;
+      rotationDeg: 0 | 90 | 180 | 270;
+    }[];
+  } | null | undefined,
+  currentSignature: string,
+  settings: FabricationSettings
+): { result: NestingResult; isManualActive: boolean } {
+  if (!manualLayout || manualLayout.partsSignature !== currentSignature) {
+    return { result: autoResult, isManualActive: false };
+  }
+
+  const byInstanceId = new Map<string, NestedPartInstance>();
+  for (const sh of autoResult.sheets) {
+    for (const inst of sh.parts) {
+      byInstanceId.set(inst.instanceId, inst);
+    }
+  }
+
+  if (byInstanceId.size === 0 || manualLayout.placements.length !== byInstanceId.size) {
+    return { result: autoResult, isManualActive: false };
+  }
+
+  const sheetBuckets = new Map<number, { gauge: GaugeType | 'MIXED'; parts: NestedPartInstance[] }>();
+  for (const pl of manualLayout.placements) {
+    const src = byInstanceId.get(pl.instanceId);
+    if (!src) {
+      return { result: autoResult, isManualActive: false };
+    }
+    const transformed = transformPlacedInstance(
+      src.part,
+      src.instanceId,
+      pl.x,
+      pl.y,
+      pl.rotationDeg
+    );
+    const bucket = sheetBuckets.get(pl.sheetIndex) ?? {
+      gauge: pl.sheetGauge,
+      parts: [],
+    };
+    bucket.parts.push(transformed);
+    sheetBuckets.set(pl.sheetIndex, bucket);
+  }
+
+  const bedX = Math.max(settings.sheetLengthMm, settings.sheetWidthMm);
+  const bedY = Math.min(settings.sheetLengthMm, settings.sheetWidthMm);
+  const grossSheetAreaMm2 = bedX * bedY;
+  const oversized = autoResult.sheets.flatMap((s) => s.oversizedParts);
+
+  const sortedIndices = Array.from(sheetBuckets.keys()).sort((a, b) => a - b);
+  const rebuiltSheets: NestedSheet[] = sortedIndices.map((idx, i) => {
+    const bucket = sheetBuckets.get(idx)!;
+    return {
+      sheetIndex: i + 1,
+      sheetId: `SH-${String(i + 1).padStart(2, '0')}-${bucket.gauge}`,
+      gauge: bucket.gauge,
+      sheetWidthMm: bedY,
+      sheetLengthMm: bedX,
+      parts: bucket.parts,
+      usedAreaMm2: 0,
+      grossSheetAreaMm2,
+      utilizationPct: 0,
+      scrapPct: 0,
+      totalWeightKg: 0,
+      oversizedParts: i === 0 ? oversized : [],
+    };
+  });
+
+  return {
+    result: recomputeNestingFromSheets(rebuiltSheets, settings, autoResult),
+    isManualActive: true,
+  };
+}

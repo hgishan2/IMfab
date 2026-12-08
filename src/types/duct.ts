@@ -8,14 +8,34 @@ export type WorkflowTab =
   | 'quotation'
   | 'settings';
 
+export type FittingCategory = 'rectangular' | 'round';
+
+export type FoldLayoutMode =
+  | 'auto'
+  | 'full-wrap'
+  | 'u-fold'
+  | 'l-wrapper'
+  | 'four-piece';
+
 export type FittingType =
+  // Rectangular & Straight Fittings
   | 'Straight Duct'
+  | 'Radius Elbow'
   | 'Radius Elbow 90°'
   | 'Square Elbow'
+  | 'Square-to-Round'
   | 'Concentric Reducer'
   | 'Eccentric Reducer'
   | 'Offset'
-  | 'End Cap';
+  | 'Branch / Shoe'
+  | 'End Cap'
+  // Round & Spiral Ductwork
+  | 'Round Straight'
+  | 'Round Elbow'
+  | 'Round Reducer'
+  | 'Round Tee / Lateral'
+  | 'Round Saddle Tap'
+  | 'Round End Cap';
 
 export type FlangeType = string;
 
@@ -103,6 +123,9 @@ export interface DuctItem {
   flangeType: FlangeType;
   gauge: GaugeType;
   quantity: number;
+  foldLayoutMode?: FoldLayoutMode;
+  offsetDirection?: 'horizontal' | 'vertical';
+  goreCount?: number;
   notes?: string;
 }
 
@@ -128,6 +151,18 @@ export interface DimensionCallout {
   offset: number;
 }
 
+export interface FoldBreakdownOption {
+  mode: Exclude<FoldLayoutMode, 'auto'>;
+  label: string;
+  fitsSheet: boolean;
+  piecesPerJoint: number;
+  bendsPerPiece: number;
+  totalBendsPerJoint: number;
+  blankWidthMm: number;
+  blankHeightMm: number;
+  reason?: string;
+}
+
 export interface FlatPatternPart {
   partId: string;
   sourceItemId: string;
@@ -136,6 +171,8 @@ export interface FlatPatternPart {
   fittingType: FittingType;
   partName: string;
   jointLabel?: string;
+  foldCount?: number;
+  foldTypeLabel?: string;
   gauge: GaugeType;
   flangeType: FlangeType;
   seamType: SeamType;
@@ -164,6 +201,11 @@ export interface NestedPartInstance {
   transformedBendLines: BendLine[];
 }
 
+export interface PartPlacementConflict {
+  outOfBounds: boolean;
+  overlappingIds: string[];
+}
+
 export interface NestedSheet {
   sheetIndex: number;
   sheetId: string;
@@ -177,6 +219,20 @@ export interface NestedSheet {
   scrapPct: number;
   totalWeightKg: number;
   oversizedParts: FlatPatternPart[];
+}
+
+export interface ManualPlacementEntry {
+  instanceId: string;
+  sheetIndex: number;
+  sheetGauge: GaugeType | 'MIXED';
+  x: number;
+  y: number;
+  rotationDeg: 0 | 90 | 180 | 270;
+}
+
+export interface ManualNestLayout {
+  partsSignature: string;
+  placements: ManualPlacementEntry[];
 }
 
 export interface TakeoffMarker {
@@ -230,6 +286,7 @@ export interface SavedJobRecord {
   items: DuctItem[];
   settings: FabricationSettings;
   quote: QuotationConfig;
+  manualNestLayout?: ManualNestLayout | null;
 }
 
 export interface WorkspaceBackupPayload {
@@ -241,5 +298,3 @@ export interface WorkspaceBackupPayload {
   isDark?: boolean;
   jobs: SavedJobRecord[];
 }
-
-

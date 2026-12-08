@@ -1,6 +1,7 @@
 import {
   DuctItem,
   FabricationSettings,
+  FittingCategory,
   FittingGeometryDefaults,
   FittingType,
   FlangeProfile,
@@ -10,15 +11,329 @@ import {
   SheetStockPreset,
 } from '../types/duct';
 
-export const FITTING_TYPES: FittingType[] = [
-  'Straight Duct',
-  'Radius Elbow 90°',
-  'Square Elbow',
-  'Concentric Reducer',
-  'Eccentric Reducer',
-  'Offset',
-  'End Cap',
+export interface FittingCatalogEntry {
+  type: FittingType;
+  category: FittingCategory;
+  shortLabel: string;
+  description: string;
+  isRoundPrimary: boolean;
+  isRoundSecondary: boolean;
+  usesSecondDim: boolean;
+  usesAngle: boolean;
+  usesGoreCount?: boolean;
+  usesOffsetDir?: boolean;
+  w1Label: string;
+  d1Label: string;
+  w2Label: string;
+  d2Label: string;
+  lenLabel: string;
+  angleLabel: string;
+  defaultPatch: Partial<DuctItem>;
+}
+
+export const FITTING_CATALOG: FittingCatalogEntry[] = [
+  {
+    type: 'Straight Duct',
+    category: 'rectangular',
+    shortLabel: 'Straight Duct',
+    description: 'Standard rectangular duct section with auto-optimized wrap/fold breakdown.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: false,
+    usesAngle: false,
+    w1Label: 'Width (W1)',
+    d1Label: 'Depth (D1)',
+    w2Label: 'W2',
+    d2Label: 'D2',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 500, depth1: 300, width2: 500, depth2: 300, lengthOrRadius: 1200, angle: 0 },
+  },
+  {
+    type: 'Radius Elbow',
+    category: 'rectangular',
+    shortLabel: 'Radius Elbow',
+    description: 'Curved radiused rectangular elbow (45°, 90°, or custom angle).',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: true,
+    usesAngle: true,
+    w1Label: 'Inlet W1',
+    d1Label: 'Depth D1',
+    w2Label: 'Outlet W2',
+    d2Label: 'Outlet D2',
+    lenLabel: 'Throat R',
+    angleLabel: 'Angle (°)',
+    defaultPatch: { width1: 500, depth1: 300, width2: 500, depth2: 300, lengthOrRadius: 250, angle: 90 },
+  },
+  {
+    type: 'Square Elbow',
+    category: 'rectangular',
+    shortLabel: 'Square Elbow',
+    description: 'Mitered square-throat elbow with turning vane rail track.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: true,
+    usesAngle: true,
+    w1Label: 'Inlet W1',
+    d1Label: 'Depth D1',
+    w2Label: 'Outlet W2',
+    d2Label: 'Outlet D2',
+    lenLabel: 'Collar (C)',
+    angleLabel: 'Angle (°)',
+    defaultPatch: { width1: 400, depth1: 250, width2: 400, depth2: 250, lengthOrRadius: 100, angle: 90 },
+  },
+  {
+    type: 'Square-to-Round',
+    category: 'rectangular',
+    shortLabel: 'Square-to-Round',
+    description: 'Triangulated transition from rectangular duct (W1×D1) to round neck (Ø2).',
+    isRoundPrimary: false,
+    isRoundSecondary: true,
+    usesSecondDim: true,
+    usesAngle: false,
+    w1Label: 'Rect W1',
+    d1Label: 'Rect D1',
+    w2Label: 'Round Ø2',
+    d2Label: 'Offset Y',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 500, depth1: 400, width2: 315, depth2: 315, lengthOrRadius: 450, angle: 0 },
+  },
+  {
+    type: 'Concentric Reducer',
+    category: 'rectangular',
+    shortLabel: 'Concentric Reducer',
+    description: 'Centered 4-panel rectangular transition from W1×D1 to W2×D2.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: true,
+    usesAngle: false,
+    w1Label: 'Inlet W1',
+    d1Label: 'Inlet D1',
+    w2Label: 'Outlet W2',
+    d2Label: 'Outlet D2',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0 },
+  },
+  {
+    type: 'Eccentric Reducer',
+    category: 'rectangular',
+    shortLabel: 'Eccentric Reducer',
+    description: 'Flush-side / flat-bottom transition from W1×D1 to W2×D2.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: true,
+    usesAngle: false,
+    w1Label: 'Inlet W1',
+    d1Label: 'Inlet D1',
+    w2Label: 'Outlet W2',
+    d2Label: 'Outlet D2',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0 },
+  },
+  {
+    type: 'Offset',
+    category: 'rectangular',
+    shortLabel: 'Offset (H/V)',
+    description: 'Horizontal or vertical S-offset duct run around beams/columns.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: true,
+    usesAngle: true,
+    usesOffsetDir: true,
+    w1Label: 'Inlet W1',
+    d1Label: 'Depth D1',
+    w2Label: 'Outlet W2',
+    d2Label: 'Outlet D2',
+    lenLabel: 'Axial Len',
+    angleLabel: 'Offset (°)',
+    defaultPatch: {
+      width1: 450,
+      depth1: 300,
+      width2: 450,
+      depth2: 300,
+      lengthOrRadius: 500,
+      angle: 28,
+      offsetDirection: 'horizontal',
+    },
+  },
+  {
+    type: 'Branch / Shoe',
+    category: 'rectangular',
+    shortLabel: 'Branch / Shoe / Collar',
+    description: '45° bevel shoe tap or straight rectangular branch collar take-off.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: false,
+    usesAngle: true,
+    w1Label: 'Branch W1',
+    d1Label: 'Branch D1',
+    w2Label: 'Shoe W2',
+    d2Label: 'Shoe D2',
+    lenLabel: 'Collar Len',
+    angleLabel: 'Tap (°)',
+    defaultPatch: { width1: 350, depth1: 250, width2: 350, depth2: 250, lengthOrRadius: 220, angle: 45 },
+  },
+  {
+    type: 'End Cap',
+    category: 'rectangular',
+    shortLabel: 'End Cap',
+    description: 'Rectangular blank end cap with 4 hemmed perimeter tabs.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: false,
+    usesAngle: false,
+    w1Label: 'Width (W1)',
+    d1Label: 'Depth (D1)',
+    w2Label: 'W2',
+    d2Label: 'D2',
+    lenLabel: 'Hem (mm)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 400, depth1: 250, width2: 400, depth2: 250, lengthOrRadius: 35, angle: 0 },
+  },
+  {
+    type: 'Round Straight',
+    category: 'round',
+    shortLabel: 'Round / Spiral Straight',
+    description: 'Circular longitudinal or spiral duct shell (Ø1 × Length).',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: false,
+    usesAngle: false,
+    w1Label: 'Dia Ø1',
+    d1Label: 'Dia (Ø1)',
+    w2Label: 'Ø2',
+    d2Label: 'Ø2',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 315, depth1: 315, width2: 315, depth2: 315, lengthOrRadius: 1200, angle: 0 },
+  },
+  {
+    type: 'Round Elbow',
+    category: 'round',
+    shortLabel: 'Round Gore Elbow',
+    description: 'Segmented gored circular elbow (sine-developed gores, custom angle & radius).',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: false,
+    usesAngle: true,
+    usesGoreCount: true,
+    w1Label: 'Dia Ø1',
+    d1Label: 'Dia (Ø1)',
+    w2Label: 'Ø2',
+    d2Label: 'Ø2',
+    lenLabel: 'Center R',
+    angleLabel: 'Angle (°)',
+    defaultPatch: {
+      width1: 315,
+      depth1: 315,
+      width2: 315,
+      depth2: 315,
+      lengthOrRadius: 400,
+      angle: 90,
+      goreCount: 5,
+    },
+  },
+  {
+    type: 'Round Reducer',
+    category: 'round',
+    shortLabel: 'Round Reducer / Cone',
+    description: 'Concentric circular cone frustum transition (Ø1 → Ø2 over L).',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: true,
+    usesAngle: false,
+    w1Label: 'Inlet Ø1',
+    d1Label: 'Inlet Ø1',
+    w2Label: 'Outlet Ø2',
+    d2Label: 'Outlet Ø2',
+    lenLabel: 'Length (L)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 400, depth1: 400, width2: 250, depth2: 250, lengthOrRadius: 350, angle: 0 },
+  },
+  {
+    type: 'Round Tee / Lateral',
+    category: 'round',
+    shortLabel: 'Round Tee / Lateral',
+    description: 'Main round barrel (Ø1) with contoured 90°/45° branch tap (Ø2).',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: true,
+    usesAngle: true,
+    w1Label: 'Main Ø1',
+    d1Label: 'Main Ø1',
+    w2Label: 'Branch Ø2',
+    d2Label: 'Branch Ø2',
+    lenLabel: 'Main Len',
+    angleLabel: 'Tap (°)',
+    defaultPatch: { width1: 400, depth1: 400, width2: 250, depth2: 250, lengthOrRadius: 650, angle: 90 },
+  },
+  {
+    type: 'Round Saddle Tap',
+    category: 'round',
+    shortLabel: 'Round Saddle Tap',
+    description: 'Flared saddle-cut branch collar (Ø2) mounting onto main round duct (Ø1).',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: true,
+    usesAngle: true,
+    w1Label: 'Main Ø1',
+    d1Label: 'Main Ø1',
+    w2Label: 'Tap Ø2',
+    d2Label: 'Tap Ø2',
+    lenLabel: 'Tap Len',
+    angleLabel: 'Tap (°)',
+    defaultPatch: { width1: 450, depth1: 450, width2: 200, depth2: 200, lengthOrRadius: 180, angle: 90 },
+  },
+  {
+    type: 'Round End Cap',
+    category: 'round',
+    shortLabel: 'Round End Cap',
+    description: 'Circular plug disc (Ø1) with rolled insertion skirt strip.',
+    isRoundPrimary: true,
+    isRoundSecondary: true,
+    usesSecondDim: false,
+    usesAngle: false,
+    w1Label: 'Dia Ø1',
+    d1Label: 'Dia Ø1',
+    w2Label: 'Ø2',
+    d2Label: 'Ø2',
+    lenLabel: 'Skirt (mm)',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 315, depth1: 315, width2: 315, depth2: 315, lengthOrRadius: 40, angle: 0 },
+  },
 ];
+
+export const FITTING_TYPES: FittingType[] = FITTING_CATALOG.map((c) => c.type);
+
+export const RECTANGULAR_FITTING_TYPES: FittingType[] = FITTING_CATALOG.filter(
+  (c) => c.category === 'rectangular'
+).map((c) => c.type);
+
+export const ROUND_FITTING_TYPES: FittingType[] = FITTING_CATALOG.filter(
+  (c) => c.category === 'round'
+).map((c) => c.type);
+
+export function normalizeFittingType(raw?: string): FittingType {
+  if (!raw) return 'Straight Duct';
+  if (raw === 'Radius Elbow 90°') return 'Radius Elbow';
+  const match = FITTING_CATALOG.find(
+    (c) => c.type.toLowerCase() === raw.trim().toLowerCase()
+  );
+  return match ? match.type : 'Straight Duct';
+}
+
+export function getFittingCatalogEntry(type: FittingType): FittingCatalogEntry {
+  const normalized = normalizeFittingType(type);
+  return FITTING_CATALOG.find((c) => c.type === normalized) ?? FITTING_CATALOG[0];
+}
+
+export function isRoundFittingType(type: FittingType): boolean {
+  return getFittingCatalogEntry(type).category === 'round';
+}
 
 export const DEFAULT_FLANGE_PROFILES: FlangeProfile[] = [
   {
@@ -114,7 +429,6 @@ export const DEFAULT_FITTING_DEFAULTS: FittingGeometryDefaults = {
   cncCutHeightMm: 1.5,
 };
 
-// Legacy record exports kept compatible for quick fallbacks
 export const FLANGE_ALLOWANCES: Record<string, { allowanceMm: number; label: string; description: string }> =
   Object.fromEntries(
     DEFAULT_FLANGE_PROFILES.map((f) => [
@@ -230,22 +544,23 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     itemNo: 1,
     tagSystem: 'SA-01 Supply',
     fittingType: 'Straight Duct',
-    width1: 600,
-    depth1: 350,
-    width2: 600,
-    depth2: 350,
+    width1: 350,
+    depth1: 225,
+    width2: 350,
+    depth2: 225,
     lengthOrRadius: 2400,
     angle: 0,
     flangeType: 'TDC/TDF',
     gauge: '22G',
     quantity: 2,
-    notes: 'Main trunk — splits at 1200 mm max joint',
+    foldLayoutMode: 'auto',
+    notes: 'Auto-optimizes to Full Wrap (3 folds) at 1200 mm max joint',
   },
   {
     id: 'item-2',
     itemNo: 2,
     tagSystem: 'SA-01 Supply',
-    fittingType: 'Radius Elbow 90°',
+    fittingType: 'Radius Elbow',
     width1: 600,
     depth1: 350,
     width2: 600,
@@ -255,45 +570,46 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     flangeType: 'TDC/TDF',
     gauge: '22G',
     quantity: 2,
-    notes: 'R = 300 mm throat radius',
+    notes: 'R = 300 mm throat radius · 90°',
   },
   {
     id: 'item-3',
     itemNo: 3,
     tagSystem: 'SA-02 Branch',
-    fittingType: 'Concentric Reducer',
-    width1: 600,
+    fittingType: 'Square-to-Round',
+    width1: 500,
     depth1: 350,
-    width2: 400,
-    depth2: 250,
-    lengthOrRadius: 500,
+    width2: 315,
+    depth2: 315,
+    lengthOrRadius: 450,
     angle: 0,
     flangeType: 'TDC/TDF',
     gauge: '22G',
     quantity: 1,
-    notes: 'Main-to-branch transition',
+    notes: 'AHU discharge square-to-round Ø315',
   },
   {
     id: 'item-4',
     itemNo: 4,
-    tagSystem: 'SA-02 Branch',
-    fittingType: 'Square Elbow',
-    width1: 400,
-    depth1: 250,
-    width2: 400,
-    depth2: 250,
-    lengthOrRadius: 100,
+    tagSystem: 'SA-02 Spiral',
+    fittingType: 'Round Elbow',
+    width1: 315,
+    depth1: 315,
+    width2: 315,
+    depth2: 315,
+    lengthOrRadius: 400,
     angle: 90,
-    flangeType: 'Slip & Drive',
+    flangeType: 'Raw Edge',
     gauge: '24G',
     quantity: 2,
-    notes: 'Requires turning vane rail',
+    goreCount: 5,
+    notes: '5-gore segmented Ø315 mm spiral elbow',
   },
   {
     id: 'item-5',
     itemNo: 5,
     tagSystem: 'RA-01 Return',
-    fittingType: 'Eccentric Reducer',
+    fittingType: 'Concentric Reducer',
     width1: 700,
     depth1: 400,
     width2: 500,
@@ -303,7 +619,7 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     flangeType: 'TDC/TDF',
     gauge: '20G',
     quantity: 1,
-    notes: 'Flat bottom & flat left',
+    notes: 'Main return concentric reducer',
   },
   {
     id: 'item-6',
@@ -319,23 +635,24 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     flangeType: 'Slip & Drive',
     gauge: '24G',
     quantity: 1,
-    notes: 'Beam clearance offset',
+    offsetDirection: 'horizontal',
+    notes: 'Beam clearance horizontal offset',
   },
   {
     id: 'item-7',
     itemNo: 7,
-    tagSystem: 'SA-02 Branch',
-    fittingType: 'End Cap',
+    tagSystem: 'SA-03 Spiral',
+    fittingType: 'Round Tee / Lateral',
     width1: 400,
-    depth1: 250,
-    width2: 400,
+    depth1: 400,
+    width2: 250,
     depth2: 250,
-    lengthOrRadius: 35,
-    angle: 0,
+    lengthOrRadius: 650,
+    angle: 90,
     flangeType: 'Raw Edge',
     gauge: '24G',
-    quantity: 2,
-    notes: '4-side hemmed cap',
+    quantity: 1,
+    notes: 'Ø400 main run with Ø250 branch tap',
   },
 ];
 
@@ -367,4 +684,3 @@ export const DEFAULT_QUOTATION_CONFIG: QuotationConfig = {
   notes:
     'Includes factory roll-formed TDC/TDF flanges, longitudinal seams, and shop-labeled parts ready for site installation.',
 };
-

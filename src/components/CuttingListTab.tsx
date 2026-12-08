@@ -1,15 +1,32 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, Copy, Search, ArrowRight } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Copy,
+  Search,
+  ArrowRight,
+  Sliders,
+  CheckCircle2,
+  XCircle,
+} from 'lucide-react';
 import {
   DuctItem,
   FabricationSettings,
   FittingType,
   FlangeType,
+  FoldLayoutMode,
   GaugeType,
 } from '../types/duct';
-import { FITTING_TYPES } from '../lib/constants';
+import {
+  FITTING_CATALOG,
+  getFittingCatalogEntry,
+  normalizeFittingType,
+  RECTANGULAR_FITTING_TYPES,
+  ROUND_FITTING_TYPES,
+} from '../lib/constants';
 import { computeCornerRequirements, summarizeDuctItem } from '../lib/unfolding';
 import { FlatPatternPreview } from './FlatPatternPreview';
+import { Duct3DPreview } from './Duct3DPreview';
 
 interface CuttingListTabProps {
   items: DuctItem[];
@@ -17,7 +34,7 @@ interface CuttingListTabProps {
   selectedItemId: string | null;
   simpleMode?: boolean;
   onSelectItem: (id: string | null) => void;
-  onAddItem: () => void;
+  onAddItem: (presetType?: FittingType) => void;
   onDuplicateItem: (id: string) => void;
   onUpdateItem: (id: string, patch: Partial<DuctItem>) => void;
   onDeleteItem: (id: string) => void;
@@ -38,15 +55,17 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [fittingFilter, setFittingFilter] = useState<string>('ALL');
+  const [addPresetType, setAddPresetType] = useState<FittingType>('Straight Duct');
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((it) => {
-      if (fittingFilter !== 'ALL' && it.fittingType !== fittingFilter) return false;
+      const normalized = normalizeFittingType(it.fittingType);
+      if (fittingFilter !== 'ALL' && normalized !== fittingFilter) return false;
       if (!q) return true;
       return (
         it.tagSystem.toLowerCase().includes(q) ||
-        it.fittingType.toLowerCase().includes(q) ||
+        normalized.toLowerCase().includes(q) ||
         String(it.itemNo).includes(q) ||
         (it.notes ?? '').toLowerCase().includes(q)
       );
@@ -58,6 +77,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     [items, selectedItemId]
   );
 
+  const selectedSpec = useMemo(
+    () => (selectedItem ? getFittingCatalogEntry(selectedItem.fittingType) : null),
+    [selectedItem]
+  );
+
   const itemSummaries = useMemo(() => {
     const map = new Map<string, ReturnType<typeof summarizeDuctItem>>();
     for (const it of items) {
@@ -65,6 +89,8 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     }
     return map;
   }, [items, settings]);
+
+  const selectedSummary = selectedItem ? itemSummaries.get(selectedItem.id) ?? null : null;
 
   const cornerSummary = useMemo(
     () => computeCornerRequirements(items, settings),
@@ -83,6 +109,54 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     return { area, weight, parts };
   }, [itemSummaries]);
 
+  const handleFittingTypeChange = (row: DuctItem, nextTypeRaw: FittingType) => {
+    const nextType = normalizeFittingType(nextTypeRaw);
+    const entry = getFittingCatalogEntry(nextType);
+    const patch: Partial<DuctItem> = {
+      fittingType: nextType,
+    };
+
+    if (entry.isRoundPrimary) {
+      patch.depth1 = row.width1;
+    }
+    if (entry.isRoundSecondary) {
+      patch.depth2 = entry.usesSecondDim
+        ? Math.min(row.width1, row.width2 || Math.round(row.width1 * 0.7))
+        : row.width1;
+      patch.width2 = patch.depth2;
+    }
+    if (!entry.usesSecondDim && !entry.isRoundPrimary) {
+      patch.width2 = row.width1;
+      patch.depth2 = row.depth1;
+    }
+    if (entry.defaultPatch.angle !== undefined) {
+      patch.angle = entry.defaultPatch.angle;
+    } else if (!entry.usesAngle) {
+      patch.angle = 0;
+    }
+    if (nextType === 'Radius Elbow' || nextType === 'Round Elbow') {
+      patch.lengthOrRadius = Math.max(150, entry.defaultPatch.lengthOrRadius ?? 300);
+    } else if (nextType === 'End Cap' || nextType === 'Round End Cap') {
+      patch.lengthOrRadius = entry.defaultPatch.lengthOrRadius ?? 35;
+    } else if (nextType === 'Square-to-Round' || nextType === 'Round Reducer' || nextType === 'Branch / Shoe' || nextType === 'Round Saddle Tap' || nextType === 'Round Tee / Lateral') {
+      patch.lengthOrRadius = entry.defaultPatch.lengthOrRadius ?? 400;
+    } else if (nextType === 'Straight Duct' || nextType === 'Round Straight') {
+      if (row.lengthOrRadius < 250) {
+        patch.lengthOrRadius = settings.maxDuctLengthMm;
+      }
+    }
+    if (entry.usesGoreCount && !row.goreCount) {
+      patch.goreCount = 5;
+    }
+    if (entry.usesOffsetDir && !row.offsetDirection) {
+      patch.offsetDirection = 'horizontal';
+    }
+    if (entry.category === 'round' && row.flangeType === 'TDC/TDF') {
+      patch.flangeType = 'Raw Edge';
+    }
+    onUpdateItem(row.id, patch);
+  };
+
   return (
     <div className="space-y-5">
       {/* Editable Cutting List Table Container */}
@@ -97,7 +171,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 placeholder="Filter by tag, item #, notes..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-3 py-1.5 text-xs w-56 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="pl-8 pr-3 py-1.5 text-xs w-52 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
@@ -108,23 +182,56 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               className="px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
             >
               <option value="ALL">All Fittings ({items.length})</option>
-              {FITTING_TYPES.map((ft) => (
-                <option key={ft} value={ft}>
-                  {ft}
-                </option>
-              ))}
+              <optgroup label="Rectangular & Transitions">
+                {RECTANGULAR_FITTING_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    {ft}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Round & Spiral Ductwork">
+                {ROUND_FITTING_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    {ft}
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onAddItem}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Duct Item
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* CAMduct Quick-Add Fitting Type Selector */}
+            <div className="inline-flex items-center rounded-md overflow-hidden border border-blue-600">
+              <select
+                aria-label="Select duct or fitting type to add"
+                value={addPresetType}
+                onChange={(e) => setAddPresetType(e.target.value as FittingType)}
+                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none"
+              >
+                <optgroup label="Rectangular & Transitions">
+                  {RECTANGULAR_FITTING_TYPES.map((ft) => (
+                    <option key={ft} value={ft}>
+                      {ft}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Round & Spiral Ductwork">
+                  {ROUND_FITTING_TYPES.map((ft) => (
+                    <option key={ft} value={ft}>
+                      {ft}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+              <button
+                type="button"
+                onClick={() => onAddItem(addPresetType)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Item
+              </button>
+            </div>
 
             <button
               type="button"
@@ -144,11 +251,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               No ductwork items in the cutting list yet.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Add your first straight duct or fitting to generate 2D flat patterns and sheet nesting.
+              Add your first straight duct, transition, or round spiral fitting to inspect it in 3D and nest sheets.
             </p>
             <button
               type="button"
-              onClick={onAddItem}
+              onClick={() => onAddItem(addPresetType)}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -163,21 +270,21 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   <th className="py-2.5 px-2.5 whitespace-nowrap">Item #</th>
                   <th className="py-2.5 px-2.5 whitespace-nowrap">Tag / System</th>
                   <th className="py-2.5 px-2.5 whitespace-nowrap">Fitting Type</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">W1 (mm)</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">D1 (mm)</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">W2 (mm)</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">D2 (mm)</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Len / R (mm)</th>
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap">W1 / Ø1</th>
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap">D1</th>
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap">W2 / Ø2</th>
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap">D2</th>
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Len / R</th>
                   {!simpleMode && (
                     <th className="py-2.5 px-2 text-right whitespace-nowrap">Angle (°)</th>
                   )}
-                  <th className="py-2.5 px-2 whitespace-nowrap">Flange Type</th>
+                  <th className="py-2.5 px-2 whitespace-nowrap">Flange</th>
                   <th className="py-2.5 px-2 whitespace-nowrap">Gauge</th>
                   <th className="py-2.5 px-2 text-right whitespace-nowrap">Qty</th>
+                  <th className="py-2.5 px-2 whitespace-nowrap">Blank & Fold</th>
                   {!simpleMode && (
                     <th className="py-2.5 px-2 text-right whitespace-nowrap">Parts</th>
                   )}
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Corners</th>
                   <th className="py-2.5 px-2 text-right whitespace-nowrap">Wt (kg)</th>
                   <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Actions</th>
                 </tr>
@@ -186,16 +293,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 {filteredItems.map((row) => {
                   const isSelected = selectedItem?.id === row.id;
                   const summary = itemSummaries.get(row.id);
-                  const usesSecondDim =
-                    row.fittingType === 'Concentric Reducer' ||
-                    row.fittingType === 'Eccentric Reducer' ||
-                    row.fittingType === 'Square Elbow' ||
-                    row.fittingType === 'Radius Elbow 90°' ||
-                    row.fittingType === 'Offset';
-                  const usesAngle =
-                    row.fittingType === 'Radius Elbow 90°' ||
-                    row.fittingType === 'Square Elbow' ||
-                    row.fittingType === 'Offset';
+                  const entry = getFittingCatalogEntry(row.fittingType);
 
                   return (
                     <tr
@@ -217,7 +315,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             onUpdateItem(row.id, { itemNo: Math.max(1, Number(e.target.value) || 1) })
                           }
                           aria-label={`Item number for ${row.tagSystem}`}
-                          className="w-11 px-1 py-1 font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
+                          className="w-10 px-1 py-1 font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
                         />
                       </td>
 
@@ -234,19 +332,28 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
 
                       <td className="px-2.5 py-1">
                         <select
-                          value={row.fittingType}
+                          value={entry.type}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) =>
-                            onUpdateItem(row.id, { fittingType: e.target.value as FittingType })
+                            handleFittingTypeChange(row, e.target.value as FittingType)
                           }
                           aria-label={`Fitting type for item ${row.itemNo}`}
                           className="w-40 px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600"
                         >
-                          {FITTING_TYPES.map((ft) => (
-                            <option key={ft} value={ft}>
-                              {ft}
-                            </option>
-                          ))}
+                          <optgroup label="Rectangular & Transitions">
+                            {RECTANGULAR_FITTING_TYPES.map((ft) => (
+                              <option key={ft} value={ft}>
+                                {ft}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Round & Spiral">
+                            {ROUND_FITTING_TYPES.map((ft) => (
+                              <option key={ft} value={ft}>
+                                {ft}
+                              </option>
+                            ))}
+                          </optgroup>
                         </select>
                       </td>
 
@@ -257,12 +364,37 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           step={25}
                           value={row.width1}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateItem(row.id, { width1: Math.max(50, Number(e.target.value) || 50) })
-                          }
-                          aria-label={`Width 1 for item ${row.itemNo}`}
+                          onChange={(e) => {
+                            const val = Math.max(50, Number(e.target.value) || 50);
+                            onUpdateItem(
+                              row.id,
+                              entry.isRoundPrimary ? { width1: val, depth1: val } : { width1: val }
+                            );
+                          }}
+                          aria-label={`${entry.w1Label} for item ${row.itemNo}`}
                           className="w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
                         />
+                      </td>
+
+                      <td className="px-2 py-1 text-right">
+                        {entry.isRoundPrimary ? (
+                          <span className="inline-block w-14 text-right font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                            Ø{row.width1}
+                          </span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={50}
+                            step={25}
+                            value={row.depth1}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              onUpdateItem(row.id, { depth1: Math.max(50, Number(e.target.value) || 50) })
+                            }
+                            aria-label={`${entry.d1Label} for item ${row.itemNo}`}
+                            className="w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
+                          />
+                        )}
                       </td>
 
                       <td className="px-2 py-1 text-right">
@@ -270,30 +402,19 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           type="number"
                           min={50}
                           step={25}
-                          value={row.depth1}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateItem(row.id, { depth1: Math.max(50, Number(e.target.value) || 50) })
-                          }
-                          aria-label={`Depth 1 for item ${row.itemNo}`}
-                          className="w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="px-2 py-1 text-right">
-                        <input
-                          type="number"
-                          min={50}
-                          step={25}
-                          disabled={!usesSecondDim}
+                          disabled={!entry.usesSecondDim}
                           value={row.width2}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateItem(row.id, { width2: Math.max(50, Number(e.target.value) || 50) })
-                          }
-                          aria-label={`Width 2 for item ${row.itemNo}`}
+                          onChange={(e) => {
+                            const val = Math.max(50, Number(e.target.value) || 50);
+                            onUpdateItem(
+                              row.id,
+                              entry.isRoundSecondary ? { width2: val, depth2: val } : { width2: val }
+                            );
+                          }}
+                          aria-label={`${entry.w2Label} for item ${row.itemNo}`}
                           className={`w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
-                            usesSecondDim
+                            entry.usesSecondDim
                               ? 'hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent'
                               : 'text-slate-400 dark:text-slate-600 bg-transparent cursor-not-allowed'
                           }`}
@@ -301,23 +422,24 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                       </td>
 
                       <td className="px-2 py-1 text-right">
-                        <input
-                          type="number"
-                          min={50}
-                          step={25}
-                          disabled={!usesSecondDim}
-                          value={row.depth2}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateItem(row.id, { depth2: Math.max(50, Number(e.target.value) || 50) })
-                          }
-                          aria-label={`Depth 2 for item ${row.itemNo}`}
-                          className={`w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
-                            usesSecondDim
-                              ? 'hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent'
-                              : 'text-slate-400 dark:text-slate-600 bg-transparent cursor-not-allowed'
-                          }`}
-                        />
+                        {entry.isRoundSecondary || !entry.usesSecondDim ? (
+                          <span className="inline-block w-14 text-right font-mono text-[11px] text-slate-400 dark:text-slate-600">
+                            {entry.usesSecondDim && entry.isRoundSecondary ? `Ø${row.width2}` : '—'}
+                          </span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={50}
+                            step={25}
+                            value={row.depth2}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              onUpdateItem(row.id, { depth2: Math.max(50, Number(e.target.value) || 50) })
+                            }
+                            aria-label={`${entry.d2Label} for item ${row.itemNo}`}
+                            className="w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
+                          />
+                        )}
                       </td>
 
                       <td className="px-2 py-1 text-right">
@@ -332,8 +454,8 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                               lengthOrRadius: Math.max(25, Number(e.target.value) || 100),
                             })
                           }
-                          aria-label={`Length or radius for item ${row.itemNo}`}
-                          className="w-18 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
+                          aria-label={`${entry.lenLabel} for item ${row.itemNo}`}
+                          className="w-16 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
                         />
                       </td>
 
@@ -343,15 +465,15 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             type="number"
                             min={0}
                             max={135}
-                            disabled={!usesAngle}
+                            disabled={!entry.usesAngle}
                             value={row.angle}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) =>
                               onUpdateItem(row.id, { angle: Number(e.target.value) || 0 })
                             }
                             aria-label={`Angle for item ${row.itemNo}`}
-                            className={`w-14 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
-                              usesAngle
+                            className={`w-13 px-1.5 py-1 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
+                              entry.usesAngle
                                 ? 'hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent'
                                 : 'text-slate-400 dark:text-slate-600 bg-transparent cursor-not-allowed'
                             }`}
@@ -367,7 +489,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             onUpdateItem(row.id, { flangeType: e.target.value as FlangeType })
                           }
                           aria-label={`Flange type for item ${row.itemNo}`}
-                          className="w-28 px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                          className="w-26 px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
                         >
                           {settings.flangeProfiles.map((fp) => (
                             <option key={fp.id} value={fp.name}>
@@ -388,7 +510,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             onUpdateItem(row.id, { gauge: e.target.value as GaugeType })
                           }
                           aria-label={`Gauge for item ${row.itemNo}`}
-                          className="w-22 px-1.5 py-1 font-mono text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                          className="w-20 px-1.5 py-1 font-mono text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
                         >
                           {settings.gaugeProfiles.map((gp) => (
                             <option key={gp.id} value={gp.id}>
@@ -413,8 +535,12 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             })
                           }
                           aria-label={`Quantity for item ${row.itemNo}`}
-                          className="w-14 px-1.5 py-1 text-right font-mono tabular-nums font-semibold text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          className="w-13 px-1.5 py-1 text-right font-mono tabular-nums font-semibold text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
+                      </td>
+
+                      <td className="px-2 py-1 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {summary?.foldSummaryLabel ?? '—'}
                       </td>
 
                       {!simpleMode && (
@@ -422,10 +548,6 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           {summary?.totalPartsCount ?? 0}
                         </td>
                       )}
-
-                      <td className="px-2 py-1 text-right font-mono tabular-nums text-blue-700 dark:text-blue-400 font-medium">
-                        {summary?.totalCorners ?? 0}
-                      </td>
 
                       <td className="px-2 py-1 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200">
                         {summary ? summary.totalWeightKg.toFixed(1) : '0.0'}
@@ -505,7 +627,305 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         )}
       </div>
 
-      {/* Live 2D Flat Pattern SVG Preview for Selected Item (shown in Advanced Mode, or compact view in Simple Mode) */}
+      {/* Selected Piece 3D Viewport + Tailored Fitting Parameter & Fold-Optimizer Editor */}
+      {selectedItem && selectedSpec && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7">
+            <Duct3DPreview item={selectedItem} settings={settings} />
+          </div>
+
+          {/* Right: Tailored CAMduct Inputs & Multi-Part Fold Optimization Panel */}
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>
+                      Item #{selectedItem.itemNo} — {selectedSpec.shortLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {selectedSpec.description}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                  {selectedSpec.category === 'round' ? 'Round/Spiral' : 'Rectangular'}
+                </span>
+              </div>
+
+              {/* Tailored Dimension Inputs Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    {selectedSpec.w1Label} (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min={50}
+                    step={25}
+                    value={selectedItem.width1}
+                    onChange={(e) => {
+                      const val = Math.max(50, Number(e.target.value) || 50);
+                      onUpdateItem(
+                        selectedItem.id,
+                        selectedSpec.isRoundPrimary ? { width1: val, depth1: val } : { width1: val }
+                      );
+                    }}
+                    className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                {!selectedSpec.isRoundPrimary && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {selectedSpec.d1Label} (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      step={25}
+                      value={selectedItem.depth1}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, {
+                          depth1: Math.max(50, Number(e.target.value) || 50),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
+
+                {selectedSpec.usesSecondDim && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {selectedSpec.w2Label} (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      step={25}
+                      value={selectedItem.width2}
+                      onChange={(e) => {
+                        const val = Math.max(50, Number(e.target.value) || 50);
+                        onUpdateItem(
+                          selectedItem.id,
+                          selectedSpec.isRoundSecondary
+                            ? { width2: val, depth2: val }
+                            : { width2: val }
+                        );
+                      }}
+                      className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
+
+                {selectedSpec.usesSecondDim && !selectedSpec.isRoundSecondary && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {selectedSpec.d2Label} (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      step={25}
+                      value={selectedItem.depth2}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, {
+                          depth2: Math.max(50, Number(e.target.value) || 50),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    {selectedSpec.lenLabel} (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min={25}
+                    step={25}
+                    value={selectedItem.lengthOrRadius}
+                    onChange={(e) =>
+                      onUpdateItem(selectedItem.id, {
+                        lengthOrRadius: Math.max(25, Number(e.target.value) || 100),
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                {selectedSpec.usesAngle && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {selectedSpec.angleLabel}
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={135}
+                      step={5}
+                      value={selectedItem.angle}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, {
+                          angle: Math.max(5, Math.min(135, Number(e.target.value) || 45)),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
+
+                {selectedSpec.usesGoreCount && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Elbow Gores
+                    </label>
+                    <select
+                      value={selectedItem.goreCount ?? 5}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, { goreCount: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {[3, 4, 5, 6, 7].map((g) => (
+                        <option key={g} value={g}>
+                          {g} Gores
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {selectedSpec.usesOffsetDir && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Offset Plane
+                    </label>
+                    <select
+                      value={selectedItem.offsetDirection ?? 'horizontal'}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, {
+                          offsetDirection: e.target.value as 'horizontal' | 'vertical',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="horizontal">Horizontal (W-plane)</option>
+                      <option value="vertical">Vertical (D-plane)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* Straight Duct Fold-Optimized Sheet Blank Selector */}
+              {selectedSpec.type === 'Straight Duct' && selectedSummary?.foldOptions && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Fold-Optimized Blank Breakdown
+                    </span>
+                    <select
+                      aria-label="Straight duct fold layout mode"
+                      value={selectedItem.foldLayoutMode ?? 'auto'}
+                      onChange={(e) =>
+                        onUpdateItem(selectedItem.id, {
+                          foldLayoutMode: e.target.value as FoldLayoutMode,
+                        })
+                      }
+                      className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="auto">Auto (Optimal Fit)</option>
+                      <option value="full-wrap">Force Full Wrap (3 folds)</option>
+                      <option value="u-fold">Force U-Fold + Lid (2 folds)</option>
+                      <option value="l-wrapper">Force 2× L-Wrapper (1+1)</option>
+                      <option value="four-piece">Force 4-Piece Flat (0 folds)</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    {selectedSummary.foldOptions.map((opt) => {
+                      const isActive = selectedSummary.activeFoldMode === opt.mode;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() =>
+                            onUpdateItem(selectedItem.id, { foldLayoutMode: opt.mode })
+                          }
+                          className={`w-full text-left px-2.5 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                            isActive
+                              ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-slate-100'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{opt.label}</div>
+                            <div className="font-mono tabular-nums text-[10px] opacity-85 truncate">
+                              {Math.round(opt.blankWidthMm)}×{Math.round(opt.blankHeightMm)} mm · {opt.reason}
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono shrink-0 ${
+                              opt.fitsSheet
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {opt.fitsSheet ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5" />
+                            )}
+                            {opt.fitsSheet ? 'Fits' : 'Exceeds'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Developed Cut Blanks Summary for Any Fitting */}
+              {selectedSummary && selectedSpec.type !== 'Straight Duct' && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Developed Cut Blanks ({selectedSummary.parts.length} part type
+                    {selectedSummary.parts.length > 1 ? 's' : ''})
+                  </div>
+                  <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                    {selectedSummary.parts.map((p) => (
+                      <div
+                        key={p.partId}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums"
+                      >
+                        <span className="font-sans font-medium text-slate-700 dark:text-slate-200 truncate">
+                          {p.partName}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 shrink-0 ml-2">
+                          {Math.round(p.bboxWidth)}×{Math.round(p.bboxHeight)} mm (×
+                          {p.quantityPerFitting * selectedItem.quantity})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span>Area: {selectedSummary ? selectedSummary.grossAreaSqM.toFixed(2) : '0.00'} m²</span>
+              <span>Wt: {selectedSummary ? selectedSummary.totalWeightKg.toFixed(1) : '0.0'} kg</span>
+              <span>Corners: {selectedSummary?.totalCorners ?? 0} pcs</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live 2D Flat Pattern SVG Preview for Selected Item */}
       {!simpleMode && <FlatPatternPreview item={selectedItem} settings={settings} />}
     </div>
   );

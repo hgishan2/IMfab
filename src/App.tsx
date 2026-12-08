@@ -12,20 +12,28 @@ import {
 import {
   DuctItem,
   FabricationSettings,
+  FittingType,
   FlangeType,
   GaugeType,
   InterfaceMode,
+  ManualNestLayout,
+  NestedSheet,
   QuotationConfig,
   SavedJobRecord,
   WorkflowTab,
 } from './types/duct';
 import {
   DEFAULT_QUOTATION_CONFIG,
-  DEFAULT_SETTINGS,
-  INITIAL_CUTTING_LIST,
+  getFittingCatalogEntry,
   getFlangeAllowanceMm,
   getLockProfile,
 } from './lib/constants';
+import {
+  applyManualNestLayout,
+  computePartsSignature,
+  extractManualNestLayout,
+  runSheetNesting,
+} from './lib/nesting';
 import { summarizeDuctItem } from './lib/unfolding';
 import { triggerFileDownload } from './lib/exporters';
 import {
@@ -68,6 +76,9 @@ export default function App() {
   );
   const [items, setItems] = useState<DuctItem[]>(initialSnapshot.job.items);
   const [quote, setQuote] = useState<QuotationConfig>(initialSnapshot.job.quote);
+  const [manualNestLayout, setManualNestLayout] = useState<ManualNestLayout | null>(
+    initialSnapshot.job.manualNestLayout ?? null
+  );
   const [idbReady, setIdbReady] = useState<boolean>(false);
   const [backupNotice, setBackupNotice] = useState<{
     type: 'ok' | 'err';
@@ -95,6 +106,7 @@ export default function App() {
           setSettings(current.settings);
           setItems(current.items);
           setQuote(current.quote);
+          setManualNestLayout(current.manualNestLayout ?? null);
           setSelectedItemId(current.items[0]?.id ?? null);
         }
         setIdbReady(true);
@@ -133,7 +145,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [idbReady, activeJobId, interfaceMode, isDark]);
 
-  // Persist active job's guidelines, cutting list, nesting settings, and quotation config to IndexedDB
+  // Persist active job's guidelines, cutting list, nesting settings, manual nest layout, and quotation config to IndexedDB
   useEffect(() => {
     if (!idbReady) return;
     const nowIso = new Date().toISOString();
@@ -144,6 +156,7 @@ export default function App() {
       items,
       settings,
       quote,
+      manualNestLayout,
     };
 
     setJobs((prev) => {
@@ -158,7 +171,7 @@ export default function App() {
       void saveJobToIdb(updatedJob);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [idbReady, activeJobId, items, settings, quote]);
+  }, [idbReady, activeJobId, items, settings, quote, manualNestLayout]);
 
   const handleSelectJob = (nextJobId: string) => {
     const target = jobs.find((j) => j.id === nextJobId);
@@ -167,6 +180,7 @@ export default function App() {
     setSettings(target.settings);
     setItems(target.items);
     setQuote(target.quote);
+    setManualNestLayout(target.manualNestLayout ?? null);
     setSelectedItemId(target.items[0]?.id ?? null);
     setBackupNotice(null);
   };
@@ -198,6 +212,7 @@ export default function App() {
           flangeType: settings.defaultFlangeType,
           gauge: settings.defaultGauge,
           quantity: 1,
+          foldLayoutMode: 'auto',
         },
       ],
       settings: newSettings,
@@ -205,6 +220,7 @@ export default function App() {
         ...DEFAULT_QUOTATION_CONFIG,
         quoteNumber: `QT-${new Date().getFullYear()}-${String(nextIdx).padStart(4, '0')}`,
       },
+      manualNestLayout: null,
     };
 
     setJobs((prev) => [newJob, ...prev]);
@@ -212,6 +228,7 @@ export default function App() {
     setSettings(newJob.settings);
     setItems(newJob.items);
     setQuote(newJob.quote);
+    setManualNestLayout(null);
     setSelectedItemId(newJob.items[0]?.id ?? null);
     void saveJobToIdb(newJob);
     setBackupNotice({ type: 'ok', text: `Created "${newName}" in IndexedDB.` });
@@ -227,6 +244,7 @@ export default function App() {
     setSettings(nextActive.settings);
     setItems(nextActive.items);
     setQuote(nextActive.quote);
+    setManualNestLayout(nextActive.manualNestLayout ?? null);
     setSelectedItemId(nextActive.items[0]?.id ?? null);
     void deleteJobFromIdb(removedId);
     setBackupNotice({ type: 'ok', text: `Deleted job; switched to "${nextActive.name}".` });
@@ -240,6 +258,7 @@ export default function App() {
       items,
       settings,
       quote,
+      manualNestLayout,
     };
     const mergedJobs = jobs.some((j) => j.id === activeJobId)
       ? jobs.map((j) => (j.id === activeJobId ? currentSnapshot : j))
@@ -293,6 +312,7 @@ export default function App() {
       setSettings(activeJob.settings);
       setItems(activeJob.items);
       setQuote(activeJob.quote);
+      setManualNestLayout(activeJob.manualNestLayout ?? null);
       setSelectedItemId(activeJob.items[0]?.id ?? null);
       setInterfaceMode(nextMode);
       setIsDark(nextDark);
@@ -347,22 +367,49 @@ export default function App() {
     };
   }, [items, settings]);
 
-  const handleAddBlankItem = () => {
+  const autoNesting = useMemo(() => runSheetNesting(items, settings), [items, settings]);
+  const partsSignature = useMemo(
+    () => computePartsSignature(items, settings),
+    [items, settings]
+  );
+  const { result: effectiveNesting, isManualActive } = useMemo(
+    () => applyManualNestLayout(autoNesting, manualNestLayout, partsSignature, settings),
+    [autoNesting, manualNestLayout, partsSignature, settings]
+  );
+
+  const handleCommitManualSheets = (nextSheets: NestedSheet[]) => {
+    setManualNestLayout(extractManualNestLayout(nextSheets, partsSignature));
+  };
+
+  const handleResetAutoNest = () => {
+    setManualNestLayout(null);
+  };
+
+  const handleAddBlankItem = (presetType?: FittingType) => {
+    const targetType = presetType ?? 'Straight Duct';
+    const catalog = getFittingCatalogEntry(targetType);
+    const dp = catalog.defaultPatch;
     const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
     const nextItem: DuctItem = {
       id: `item-${Date.now()}`,
       itemNo: maxNo + 1,
       tagSystem: 'SA-01 Supply',
-      fittingType: 'Straight Duct',
-      width1: 500,
-      depth1: 300,
-      width2: 500,
-      depth2: 300,
-      lengthOrRadius: settings.maxDuctLengthMm,
-      angle: 0,
+      fittingType: targetType,
+      width1: dp.width1 ?? 500,
+      depth1: dp.depth1 ?? 300,
+      width2: dp.width2 ?? dp.width1 ?? 500,
+      depth2: dp.depth2 ?? dp.depth1 ?? 300,
+      lengthOrRadius:
+        targetType === 'Straight Duct' || targetType === 'Round Straight'
+          ? settings.maxDuctLengthMm
+          : (dp.lengthOrRadius ?? 450),
+      angle: dp.angle ?? 0,
       flangeType: settings.defaultFlangeType,
       gauge: settings.defaultGauge,
       quantity: 1,
+      foldLayoutMode: targetType === 'Straight Duct' ? 'auto' : undefined,
+      offsetDirection: dp.offsetDirection,
+      goreCount: dp.goreCount,
     };
     setItems((prev) => [...prev, nextItem]);
     setSelectedItemId(nextItem.id);
@@ -657,8 +704,12 @@ export default function App() {
           <SheetNestingTab
             items={items}
             settings={settings}
+            nesting={effectiveNesting}
+            isManualActive={isManualActive}
             simpleMode={isSimple}
             onUpdateSettings={setSettings}
+            onCommitManualSheets={handleCommitManualSheets}
+            onResetAutoNest={handleResetAutoNest}
             onSelectCuttingItem={(itemId) => {
               setSelectedItemId(itemId);
               setActiveTab('cutting-list');
@@ -673,6 +724,7 @@ export default function App() {
             items={items}
             settings={settings}
             quote={quote}
+            nesting={effectiveNesting}
             onChangeQuote={setQuote}
           />
         )}
@@ -682,6 +734,7 @@ export default function App() {
             items={items}
             settings={settings}
             quote={quote}
+            nesting={effectiveNesting}
             onChangeQuote={setQuote}
           />
         )}
