@@ -6,8 +6,46 @@ import { Box, Columns2, Grid, Layers, RotateCcw } from 'lucide-react';
 import { DuctItem, FabricationSettings } from '../types/duct';
 import { getFittingCatalogEntry, normalizeFittingType } from '../lib/constants';
 import { scaleCustomPartGeometry } from '../lib/customLibrary';
-import { summarizeDuctItem } from '../lib/unfolding';
+import {
+  computeVavBoxDimensions,
+  parseSizePairMm,
+  resolveHoodEccentricAlign,
+} from '../lib/itemLibrary';
+import { resolveReducerPositions, summarizeDuctItem } from '../lib/unfolding';
 import { DuctOrthoViews } from './DuctOrthoViews';
+
+type LibPreviewRole =
+  | 'vav'
+  | 'vcd'
+  | 'hood_island'
+  | 'hood_wall'
+  | 'filter_box'
+  | 'gooseneck'
+  | null;
+
+function detectLibRole(item: DuctItem): LibPreviewRole {
+  const specs = item.custom_specs ?? {};
+  const id = item.lib_id;
+  if (id === 'lib-unit-vav' || specs.inlet_dia_mm !== undefined || specs.vav_type !== undefined) {
+    return 'vav';
+  }
+  if (id === 'lib-acc-vcd' || specs.blade_action !== undefined || specs.operation !== undefined) {
+    return 'vcd';
+  }
+  if (id === 'lib-hood-wall' || specs.rear_height_mm !== undefined || specs.front_height_mm !== undefined) {
+    return 'hood_wall';
+  }
+  if (id === 'lib-hood-isl' || specs.baffle_filter_qty !== undefined || specs.light_cutouts_qty !== undefined) {
+    return 'hood_island';
+  }
+  if (id === 'lib-box-flt' || specs.stages !== undefined || specs.filter_qty !== undefined) {
+    return 'filter_box';
+  }
+  if (id === 'lib-fit-gsn' || specs.bird_mesh !== undefined || specs.drop_length_mm !== undefined) {
+    return 'gooseneck';
+  }
+  return null;
+}
 
 interface Duct3DPreviewProps {
   item: DuctItem | null;
@@ -228,7 +266,417 @@ function buildDuctCompositeMesh(
   const hasFlange = showSeamsAndFlanges && !item.flangeType.toLowerCase().includes('raw');
   const flangeRim = hasFlange ? 0.028 : 0;
 
-  if (ft === 'Straight Duct') {
+  const specs = item.custom_specs ?? {};
+  const libRole = detectLibRole(item);
+
+  const buildPlateWithCircleCutouts = (
+    pw: number,
+    ph: number,
+    holes: { cx: number; cy: number; r: number }[]
+  ): THREE.Group => {
+    const grp = new THREE.Group();
+    const shape = new THREE.Shape();
+    shape.moveTo(-pw / 2, -ph / 2);
+    shape.lineTo(pw / 2, -ph / 2);
+    shape.lineTo(pw / 2, ph / 2);
+    shape.lineTo(-pw / 2, ph / 2);
+    shape.closePath();
+
+    for (const h of holes) {
+      const safeR = Math.min(h.r, Math.min(pw, ph) * 0.44);
+      if (safeR <= 0.008) continue;
+      const holePath = new THREE.Path();
+      holePath.absarc(h.cx, h.cy, safeR, 0, Math.PI * 2, true);
+      shape.holes.push(holePath);
+    }
+
+    const geo = new THREE.ShapeGeometry(shape, 28);
+    const doublePlateMat = new THREE.MeshStandardMaterial({
+      color: 0x4e91ec,
+      metalness: 0.18,
+      roughness: 0.44,
+      wireframe,
+      side: THREE.DoubleSide,
+    });
+    grp.add(new THREE.Mesh(geo, doublePlateMat));
+    grp.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 22), edgeMat));
+    return grp;
+  };
+
+  if (libRole === 'vav') {
+    const vavDim = computeVavBoxDimensions(specs);
+    const bw = vavDim.boxW * S;
+    const bh = vavDim.boxH * S;
+    const bl = Math.min(2.0, Math.max(0.32, vavDim.boxL * S));
+    const rIn = Math.min(Math.min(bw, bh) * 0.44, vavDim.inletDia * 0.5 * S);
+    const spigotLen = 0.095;
+    const isMultiSpigot = specs.discharge_config === 'Multi-Spigot Plenum';
+
+    // Rectangular VAV Casing Box (open shell)
+    root.add(
+      buildHollowRectTube(
+        bw,
+        bh,
+        bl,
+        isMultiSpigot ? 0 : hasFlange ? 35 : 0,
+        outerMat,
+        innerMat,
+        flangeMat,
+        edgeMat,
+        wireframe
+      )
+    );
+
+    // Inlet End Plate at -Z with circular cutout
+    const inletPlate = buildPlateWithCircleCutouts(bw, bh, [{ cx: 0, cy: 0, r: rIn }]);
+    inletPlate.position.z = -bl * 0.5;
+    root.add(inletPlate);
+
+    // Protruding Round Inlet Spigot Barrel
+    const spGeo = new THREE.CylinderGeometry(rIn, rIn, spigotLen, 28, 1, true);
+    spGeo.rotateX(Math.PI / 2);
+    const spGroup = new THREE.Group();
+    addShellGeometry(spGroup, spGeo, seamMat, innerMat, wireframe);
+    spGroup.position.z = -bl * 0.5 - spigotLen * 0.5;
+    root.add(spGroup);
+
+    // Circular Damper Blade Disc & Shaft inside Inlet Spigot
+    const bladeGeo = new THREE.CircleGeometry(rIn * 0.9, 24);
+    const bladeMat = new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      metalness: 0.3,
+      roughness: 0.35,
+      wireframe,
+      side: THREE.DoubleSide,
+    });
+    const bladeDisc = new THREE.Mesh(bladeGeo, bladeMat);
+    bladeDisc.position.z = -bl * 0.5 - spigotLen * 0.45;
+    bladeDisc.rotation.y = 0.58;
+    root.add(bladeDisc);
+
+    const shaftGeo = new THREE.CylinderGeometry(0.006, 0.006, rIn * 2 + 0.04, 10);
+    const shaftMesh = new THREE.Mesh(shaftGeo, flangeMat);
+    shaftMesh.position.z = -bl * 0.5 - spigotLen * 0.45;
+    root.add(shaftMesh);
+
+    // DDC Controller Enclosure Box mounted on +X side wall
+    const ctrlW = 0.065;
+    const ctrlH = Math.min(bh * 0.72, 0.2);
+    const ctrlL = Math.min(bl * 0.36, 0.24);
+    const ctrlGeo = new THREE.BoxGeometry(ctrlW, ctrlH, ctrlL);
+    const ctrlMesh = new THREE.Mesh(ctrlGeo, seamMat);
+    ctrlMesh.position.set(bw * 0.5 + ctrlW * 0.5, 0, -bl * 0.16);
+    root.add(ctrlMesh);
+    const ctrlEdge = new THREE.LineSegments(new THREE.EdgesGeometry(ctrlGeo), edgeMat);
+    ctrlEdge.position.copy(ctrlMesh.position);
+    root.add(ctrlEdge);
+
+    // Multi-Spigot Discharge End Plate + Collars when selected
+    if (isMultiSpigot) {
+      const rSp = Math.min(bw * 0.18, bh * 0.34, 0.09);
+      const offSp = bw * 0.24;
+      const outPlate = buildPlateWithCircleCutouts(bw, bh, [
+        { cx: -offSp, cy: 0, r: rSp },
+        { cx: offSp, cy: 0, r: rSp },
+      ]);
+      outPlate.position.z = bl * 0.5;
+      root.add(outPlate);
+
+      [-offSp, offSp].forEach((oxPos) => {
+        const outSpGeo = new THREE.CylinderGeometry(rSp, rSp, 0.07, 22, 1, true);
+        outSpGeo.rotateX(Math.PI / 2);
+        const og = new THREE.Group();
+        addShellGeometry(og, outSpGeo, seamMat, innerMat, wireframe);
+        og.position.set(oxPos, 0, bl * 0.5 + 0.035);
+        root.add(og);
+      });
+    }
+  } else if (libRole === 'vcd') {
+    const isRound = specs.shape === 'Round';
+    const vcdDepth = Math.max(0.09, LR);
+    const isParallel = specs.blade_action === 'Parallel';
+
+    if (isRound) {
+      const rad = W1 * 0.5;
+      const barrel = new THREE.CylinderGeometry(rad, rad, vcdDepth, 32, 1, true);
+      barrel.rotateX(Math.PI / 2);
+      addShellGeometry(root, barrel, outerMat, innerMat, wireframe);
+
+      const bladeGeo = new THREE.CircleGeometry(rad * 0.92, 28);
+      const bladeMat = new THREE.MeshStandardMaterial({
+        color: 0x0284c7,
+        metalness: 0.28,
+        roughness: 0.35,
+        wireframe,
+        side: THREE.DoubleSide,
+      });
+      const disc = new THREE.Mesh(bladeGeo, bladeMat);
+      disc.rotation.x = 0.62;
+      root.add(disc);
+
+      const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, W1 + 0.055, 10), flangeMat);
+      axle.rotation.z = Math.PI / 2;
+      root.add(axle);
+
+      const quad = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.08, 0.08), seamMat);
+      quad.position.set(rad + 0.025, 0, 0);
+      root.add(quad);
+    } else {
+      root.add(
+        buildHollowRectTube(
+          W1,
+          D1,
+          vcdDepth,
+          hasFlange ? 30 : 0,
+          outerMat,
+          innerMat,
+          flangeMat,
+          edgeMat,
+          wireframe
+        )
+      );
+
+      const bladeCount = Math.max(2, Math.min(6, Math.round(D1 / 0.125)));
+      const bladeH = (D1 * 0.92) / bladeCount;
+      const bladeMat = new THREE.MeshStandardMaterial({
+        color: 0x0284c7,
+        metalness: 0.25,
+        roughness: 0.38,
+        wireframe,
+        side: THREE.DoubleSide,
+      });
+      for (let i = 0; i < bladeCount; i++) {
+        const py = -D1 * 0.5 + ((i + 0.5) / bladeCount) * D1;
+        const bGeo = new THREE.PlaneGeometry(W1 * 0.95, bladeH);
+        const bMesh = new THREE.Mesh(bGeo, bladeMat);
+        bMesh.position.set(0, py, 0);
+        bMesh.rotation.x = isParallel ? 0.52 : i % 2 === 0 ? 0.52 : -0.52;
+        root.add(bMesh);
+        const bEdge = new THREE.LineSegments(new THREE.EdgesGeometry(bGeo), edgeMat);
+        bEdge.position.copy(bMesh.position);
+        bEdge.rotation.copy(bMesh.rotation);
+        root.add(bEdge);
+      }
+
+      // External Quadrant / Actuator Bracket on +X wall
+      const actGeo = new THREE.BoxGeometry(0.048, Math.min(D1 * 0.55, 0.14), 0.09);
+      const act = new THREE.Mesh(actGeo, seamMat);
+      act.position.set(W1 * 0.5 + 0.024, 0, 0);
+      root.add(act);
+      const actEdge = new THREE.LineSegments(new THREE.EdgesGeometry(actGeo), edgeMat);
+      actEdge.position.copy(act.position);
+      root.add(actEdge);
+    }
+  } else if (libRole === 'hood_island' || libRole === 'hood_wall') {
+    const isIsland = libRole === 'hood_island';
+    const hoodLen = Math.max(0.4, Number(specs.length_mm || item.width1) * S);
+    const hoodWid = Math.max(0.4, Number(specs.width_mm || item.depth1) * S);
+    const frontH = Math.max(
+      0.2,
+      Number((isIsland ? specs.height_mm : specs.front_height_mm) || item.lengthOrRadius) * S
+    );
+    const rearH = Math.max(
+      0.2,
+      Number((isIsland ? specs.height_mm : specs.rear_height_mm) || item.lengthOrRadius) * S
+    );
+    const maxH = Math.max(frontH, rearH);
+    const spigot = parseSizePairMm(String(specs.exhaust_spigot_size ?? '500x350'), 500, 350);
+    const spW = spigot.w * S;
+    const spD = spigot.h * S;
+
+    const hoodAlign = String(specs.hood_alignment ?? 'Centered');
+    const isLeftFlat = hoodAlign === 'Left Side Flat' || hoodAlign === 'Side Flat (Left)';
+    const isRightFlat = hoodAlign === 'Right Side Flat' || hoodAlign === 'Side Flat (Right)';
+    const isFrontFlat = isIsland && hoodAlign === 'Side Flat (Front)';
+    const isRearFlat = isIsland && hoodAlign === 'Side Flat (Rear)';
+
+    const crownL = Math.min(hoodLen, Math.max(hoodLen * 0.65, spW + 0.16));
+    const crownW = Math.min(hoodWid, Math.max(hoodWid * 0.55, spD + 0.14));
+    const xBase0 = -hoodLen * 0.5;
+    const zBase0 = -hoodWid * 0.5;
+    const xTop0 = isLeftFlat
+      ? xBase0
+      : isRightFlat
+        ? xBase0 + (hoodLen - crownL)
+        : xBase0 + (hoodLen - crownL) * 0.5;
+    const zTop0 = isIsland
+      ? isFrontFlat
+        ? zBase0 + (hoodWid - crownW)
+        : isRearFlat
+          ? zBase0
+          : zBase0 + (hoodWid - crownW) * 0.5
+      : zBase0; // Wall hood rear (-Z) stays flush flat at wall
+
+    const bottomRing: THREE.Vector3[] = [
+      new THREE.Vector3(xBase0, -maxH * 0.5, zBase0),
+      new THREE.Vector3(xBase0 + hoodLen, -maxH * 0.5, zBase0),
+      new THREE.Vector3(xBase0 + hoodLen, -maxH * 0.5, zBase0 + hoodWid),
+      new THREE.Vector3(xBase0, -maxH * 0.5, zBase0 + hoodWid),
+    ];
+    const topRing: THREE.Vector3[] = [
+      new THREE.Vector3(xTop0, -maxH * 0.5 + rearH, zTop0),
+      new THREE.Vector3(xTop0 + crownL, -maxH * 0.5 + rearH, zTop0),
+      new THREE.Vector3(xTop0 + crownL, -maxH * 0.5 + frontH, zTop0 + crownW),
+      new THREE.Vector3(xTop0, -maxH * 0.5 + frontH, zTop0 + crownW),
+    ];
+
+    // Hollow canopy walls (open bottom so internal baffle filters show cleanly)
+    root.add(buildLoftedQuadRing(bottomRing, topRing, outerMat, innerMat, edgeMat, wireframe));
+
+    // SOLID PLAIN TOP DECK (NO OPENING CUTOUT!)
+    const capGeo = new THREE.BufferGeometry();
+    const capPositions = new Float32Array([
+      topRing[0].x, topRing[0].y, topRing[0].z,
+      topRing[1].x, topRing[1].y, topRing[1].z,
+      topRing[2].x, topRing[2].y, topRing[2].z,
+      topRing[3].x, topRing[3].y, topRing[3].z,
+    ]);
+    capGeo.setAttribute('position', new THREE.BufferAttribute(capPositions, 3));
+    capGeo.setIndex([0, 2, 1, 0, 3, 2]);
+    capGeo.computeVertexNormals();
+    const plainTopMat = new THREE.MeshStandardMaterial({
+      color: 0x60a5fa,
+      metalness: 0.2,
+      roughness: 0.4,
+      wireframe,
+      side: THREE.DoubleSide,
+    });
+    root.add(new THREE.Mesh(capGeo, plainTopMat));
+    root.add(new THREE.LineSegments(new THREE.EdgesGeometry(capGeo, 20), edgeMat));
+
+    // Internal angled grease baffle filter bank visible from below/front
+    const filterQty = Math.max(1, Number(specs.baffle_filter_qty ?? 4));
+    const bankGeo = new THREE.BoxGeometry(hoodLen * 0.86, Math.min(0.24, frontH * 0.45), 0.04);
+    const bankMesh = new THREE.Mesh(bankGeo, seamMat);
+    bankMesh.position.set(0, -maxH * 0.5 + maxH * 0.28, isIsland ? 0 : -hoodWid * 0.16);
+    bankMesh.rotation.x = 0.58;
+    root.add(bankMesh);
+
+    if (showSeamsAndFlanges && filterQty > 1) {
+      for (let f = 1; f < Math.min(8, filterQty); f++) {
+        const fx = -hoodLen * 0.43 + (f / Math.min(8, filterQty)) * (hoodLen * 0.86);
+        const div = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.2, 0.045), flangeMat);
+        div.position.set(fx, bankMesh.position.y, bankMesh.position.z);
+        div.rotation.x = 0.58;
+        root.add(div);
+      }
+    }
+
+    if (specs.makeup_air_plenum) {
+      const muaGeo = new THREE.BoxGeometry(hoodLen, 0.09, 0.1);
+      const mua = new THREE.Mesh(muaGeo, flangeMat);
+      mua.position.set(0, -maxH * 0.5 + frontH * 0.55, zBase0 + hoodWid - 0.04);
+      root.add(mua);
+    }
+  } else if (libRole === 'filter_box') {
+    const boxL = Math.min(2.0, Math.max(0.18, LR));
+    root.add(
+      buildHollowRectTube(
+        W1,
+        D1,
+        boxL,
+        hasFlange ? 35 : 0,
+        outerMat,
+        innerMat,
+        flangeMat,
+        edgeMat,
+        wireframe
+      )
+    );
+    // Internal slanted filter bank frame
+    const fQty = Math.max(1, Number(specs.filter_qty ?? 2));
+    const mediaGeo = new THREE.BoxGeometry(W1 * 0.92, D1 * 0.86, 0.045);
+    const media = new THREE.Mesh(mediaGeo, seamMat);
+    media.rotation.y = 0.35;
+    root.add(media);
+    if (fQty > 1) {
+      for (let k = 1; k < Math.min(5, fQty); k++) {
+        const mx = -W1 * 0.46 + (k / Math.min(5, fQty)) * (W1 * 0.92);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.012, D1 * 0.86, 0.05), flangeMat);
+        bar.position.set(mx * Math.cos(0.35), 0, -mx * Math.sin(0.35));
+        bar.rotation.y = 0.35;
+        root.add(bar);
+      }
+    }
+
+    // Highlighted service access door frame on Left / Right / Bottom
+    const access = String(specs.access_side ?? 'Right');
+    const doorW = access === 'Bottom' ? W1 * 0.72 : boxL * 0.72;
+    const doorH = access === 'Bottom' ? boxL * 0.72 : D1 * 0.76;
+    const doorGeo = new THREE.BoxGeometry(
+      access === 'Bottom' ? doorW : 0.014,
+      access === 'Bottom' ? 0.014 : doorH,
+      access === 'Bottom' ? doorH : doorW
+    );
+    const door = new THREE.Mesh(doorGeo, flangeMat);
+    if (access === 'Left') {
+      door.position.set(-W1 * 0.5 - 0.008, 0, 0);
+    } else if (access === 'Bottom') {
+      door.position.set(0, -D1 * 0.5 - 0.008, 0);
+    } else {
+      door.position.set(W1 * 0.5 + 0.008, 0, 0);
+    }
+    root.add(door);
+    const doorEdge = new THREE.LineSegments(new THREE.EdgesGeometry(doorGeo), edgeMat);
+    doorEdge.position.copy(door.position);
+    root.add(doorEdge);
+  } else if (libRole === 'gooseneck') {
+    const isRound = specs.shape === 'Round';
+    const gAngle = Math.min(180, Math.max(90, Number(specs.angle_deg ?? 180)));
+    const theta = (gAngle * Math.PI) / 180;
+    const throatR = Math.max(0.08, Number(specs.throat_radius_mm ?? 200) * S);
+    const dropL = Math.max(0.1, Number(specs.drop_length_mm ?? 350) * S);
+
+    if (isRound) {
+      const r = W1 * 0.5;
+      const centerR = throatR + r;
+      const pts: THREE.Vector3[] = [new THREE.Vector3(centerR, -0.05, 0)];
+      const steps = 16;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * theta;
+        pts.push(new THREE.Vector3(centerR * Math.cos(a), centerR * Math.sin(a), 0));
+      }
+      const endX = centerR * Math.cos(theta) - Math.sin(theta) * dropL;
+      const endY = centerR * Math.sin(theta) + Math.cos(theta) * dropL;
+      pts.push(new THREE.Vector3(endX, endY, 0));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tGeo = new THREE.TubeGeometry(curve, 28, r, 24, false);
+      addShellGeometry(root, tGeo, outerMat, innerMat, wireframe);
+    } else {
+      const steps = 18;
+      const rings: THREE.Vector3[][] = [];
+      const hw = W1 * 0.5;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * theta;
+        const cA = Math.cos(a);
+        const sA = Math.sin(a);
+        const rIn = throatR;
+        const rOut = throatR + D1;
+        rings.push([
+          new THREE.Vector3(rIn * cA, rIn * sA, -hw),
+          new THREE.Vector3(rOut * cA, rOut * sA, -hw),
+          new THREE.Vector3(rOut * cA, rOut * sA, hw),
+          new THREE.Vector3(rIn * cA, rIn * sA, hw),
+        ]);
+      }
+      const endC = Math.cos(theta);
+      const endS = Math.sin(theta);
+      const dirX = -endS;
+      const dirY = endC;
+      const last = rings[rings.length - 1];
+      rings.push(last.map((p) => new THREE.Vector3(p.x + dirX * dropL, p.y + dirY * dropL, p.z)));
+      for (let i = 0; i < rings.length - 1; i++) {
+        root.add(buildLoftedQuadRing(rings[i], rings[i + 1], outerMat, innerMat, edgeMat, wireframe));
+      }
+      if (hasFlange || specs.base_flange === 'Angle Iron Frame') {
+        const baseF = buildHollowFlangeFrame(W1, D1, 0.035, 0.022, flangeMat, edgeMat);
+        baseF.rotation.x = Math.PI / 2;
+        baseF.rotation.z = Math.PI / 2;
+        baseF.position.set(throatR + D1 * 0.5, 0, 0);
+        root.add(baseF);
+      }
+    }
+  } else if (ft === 'Straight Duct') {
     const displayLen = Math.min(2.4, Math.max(0.2, LR));
     root.add(
       buildHollowRectTube(
@@ -397,17 +845,19 @@ function buildDuctCompositeMesh(
     collarGroup.position.z = LR * 0.5 + 0.027;
     root.add(collarGroup);
   } else if (ft === 'Concentric Reducer' || ft === 'Eccentric Reducer') {
-    const isEcc = ft === 'Eccentric Reducer';
-    const offX = isEcc ? -(W1 - W2) * 0.5 : 0;
-    const offY = isEcc ? -(D1 - D2) * 0.5 : 0;
-    const ringA = makeRectLoop(0, 0, -LR * 0.5, W1, D1);
-    const ringB = makeRectLoop(offX, offY, LR * 0.5, W2, D2);
+    const pos = resolveReducerPositions(item, ft === 'Eccentric Reducer');
+    const c1X = (pos.b1L + item.width1 * 0.5 - pos.maxW * 0.5) * S;
+    const c1Y = (pos.b1B + item.depth1 * 0.5 - pos.maxD * 0.5) * S;
+    const c2X = (pos.b2L + (item.width2 || item.width1) * 0.5 - pos.maxW * 0.5) * S;
+    const c2Y = (pos.b2B + (item.depth2 || item.depth1) * 0.5 - pos.maxD * 0.5) * S;
+    const ringA = makeRectLoop(c1X, c1Y, -LR * 0.5, W1, D1);
+    const ringB = makeRectLoop(c2X, c2Y, LR * 0.5, W2, D2);
     root.add(buildLoftedQuadRing(ringA, ringB, outerMat, innerMat, edgeMat, wireframe));
     if (hasFlange) {
       const f1 = buildHollowFlangeFrame(W1, D1, flangeRim, 0.022, flangeMat, edgeMat);
-      f1.position.z = -LR * 0.5;
+      f1.position.set(c1X, c1Y, -LR * 0.5);
       const f2 = buildHollowFlangeFrame(W2, D2, flangeRim, 0.022, flangeMat, edgeMat);
-      f2.position.set(offX, offY, LR * 0.5);
+      f2.position.set(c2X, c2Y, LR * 0.5);
       root.add(f1, f2);
     }
   } else if (ft === 'Offset') {
@@ -532,14 +982,22 @@ function buildDuctCompositeMesh(
     const r1 = W1 * 0.5;
     const r2 = W2 * 0.5;
     const coneLen = Math.max(0.1, LR);
-    const geo = new THREE.CylinderGeometry(r2, r1, coneLen, 32, 1, true);
-    geo.rotateX(Math.PI / 2);
-    addShellGeometry(root, geo, outerMat, innerMat, wireframe);
+    const isSideFlat = Boolean(item.eccentricAlign && item.eccentricAlign !== 'centered');
+    const eccY = isSideFlat ? -(r1 - r2) : 0;
+    const segs = 28;
+    const ringA: THREE.Vector3[] = [];
+    const ringB: THREE.Vector3[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      ringA.push(new THREE.Vector3(r1 * Math.cos(a), r1 * Math.sin(a), -coneLen * 0.5));
+      ringB.push(new THREE.Vector3(r2 * Math.cos(a), eccY + r2 * Math.sin(a), coneLen * 0.5));
+    }
+    root.add(buildLoftedQuadRing(ringA, ringB, outerMat, innerMat, edgeMat, wireframe));
     if (showSeamsAndFlanges) {
       const c1 = new THREE.Mesh(new THREE.TorusGeometry(r1 + 0.004, 0.006, 6, 28), seamMat);
       c1.position.z = -coneLen * 0.5;
       const c2 = new THREE.Mesh(new THREE.TorusGeometry(r2 + 0.004, 0.006, 6, 28), seamMat);
-      c2.position.z = coneLen * 0.5;
+      c2.position.set(0, eccY, coneLen * 0.5);
       root.add(c1, c2);
     }
   } else if (ft === 'Round Tee / Lateral') {
@@ -916,10 +1374,30 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
   }
 
   const ft = normalizeFittingType(item.fittingType);
-  const displayTitle =
-    ft === 'Custom DXF' && item.customData?.name
+  const libRole = detectLibRole(item);
+  const roleLabelMap: Record<Exclude<LibPreviewRole, null>, string> = {
+    vav: 'VAV Terminal Box',
+    vcd: 'Volume Control Damper (VCD)',
+    hood_island: 'Kitchen Hood — Island (Plain Top)',
+    hood_wall: 'Kitchen Hood — Wall Mounted (Plain Top)',
+    filter_box: 'Filter Box Assembly',
+    gooseneck: 'Gooseneck Duct',
+  };
+  const displayTitle = libRole
+    ? roleLabelMap[libRole]
+    : ft === 'Custom DXF' && item.customData?.name
       ? `${ft} (${item.customData.name})`
       : ft;
+
+  const vavDims =
+    libRole === 'vav' ? computeVavBoxDimensions(item.custom_specs ?? {}) : null;
+  const isHoodRole = libRole === 'hood_island' || libRole === 'hood_wall';
+  const hoodAlign = isHoodRole
+    ? resolveHoodEccentricAlign(
+        String(item.custom_specs?.hood_alignment ?? 'Centered'),
+        libRole === 'hood_island'
+      )
+    : null;
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col">
@@ -1050,28 +1528,45 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
           {/* Compact HUD (Only expanded in 3D-only mode to keep 4-view clean) */}
           {viewLayout === '3d' && (
             <div className="pointer-events-none absolute top-8 left-2 z-10 bg-white/90 border border-slate-300 rounded px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-slate-800 shadow-xs space-y-0.5">
-              <div>
-                Inlet:{' '}
-                <span className="text-blue-700 font-semibold">
-                  {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
-                </span>
-              </div>
-              {specEntry?.usesSecondDim && (
-                <div>
-                  Outlet:{' '}
-                  <span className="text-emerald-700 font-semibold">
-                    {specEntry.isRoundSecondary
-                      ? `Ø${item.width2 || item.width1}`
-                      : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
-                    mm
-                  </span>
-                </div>
+              {vavDims ? (
+                <>
+                  <div>
+                    VAV Box:{' '}
+                    <span className="text-blue-700 font-semibold">
+                      {vavDims.boxW}×{vavDims.boxH}×{vavDims.boxL} mm
+                    </span>
+                  </div>
+                  <div>
+                    Inlet Spigot:{' '}
+                    <span className="text-emerald-700 font-semibold">Ø{vavDims.inletDia} mm</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    {isHoodRole ? 'Canopy Base:' : 'Inlet:'}{' '}
+                    <span className="text-blue-700 font-semibold">
+                      {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
+                    </span>
+                  </div>
+                  {specEntry?.usesSecondDim && !isHoodRole && (
+                    <div>
+                      Outlet:{' '}
+                      <span className="text-emerald-700 font-semibold">
+                        {specEntry.isRoundSecondary
+                          ? `Ø${item.width2 || item.width1}`
+                          : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
+                        mm
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    {isHoodRole ? 'Canopy Height' : specEntry?.lenLabel ?? 'Length'}:{' '}
+                    <span className="text-slate-900 font-semibold">{item.lengthOrRadius} mm</span>
+                    {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
+                  </div>
+                </>
               )}
-              <div>
-                {specEntry?.lenLabel ?? 'Length'}:{' '}
-                <span className="text-slate-900 font-semibold">{item.lengthOrRadius} mm</span>
-                {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
-              </div>
               {itemSummary?.foldSummaryLabel && (
                 <div className="text-amber-700 font-medium">
                   {itemSummary.foldSummaryLabel}
@@ -1099,28 +1594,48 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
       {/* Dimension Summary Strip below Quad Viewport */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
         <div className="flex flex-wrap items-center gap-3">
-          <span>
-            Inlet:{' '}
-            <strong className="text-blue-700 dark:text-blue-400">
-              {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
-            </strong>
-          </span>
-          {specEntry?.usesSecondDim && (
-            <span>
-              Outlet:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-400">
-                {specEntry.isRoundSecondary
-                  ? `Ø${item.width2 || item.width1}`
-                  : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
-                mm
-              </strong>
-            </span>
+          {vavDims ? (
+            <>
+              <span>
+                VAV Box:{' '}
+                <strong className="text-blue-700 dark:text-blue-400">
+                  {vavDims.boxW}×{vavDims.boxH}×{vavDims.boxL} mm
+                </strong>
+              </span>
+              <span>
+                Inlet Spigot:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-400">
+                  Ø{vavDims.inletDia} mm
+                </strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                {isHoodRole ? 'Canopy Base:' : 'Inlet:'}{' '}
+                <strong className="text-blue-700 dark:text-blue-400">
+                  {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
+                </strong>
+              </span>
+              {specEntry?.usesSecondDim && !isHoodRole && (
+                <span>
+                  Outlet:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {specEntry.isRoundSecondary
+                      ? `Ø${item.width2 || item.width1}`
+                      : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
+                    mm
+                  </strong>
+                </span>
+              )}
+              <span>
+                {isHoodRole ? 'Height' : specEntry?.lenLabel ?? 'Length'}:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">{item.lengthOrRadius} mm</strong>
+                {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
+                {isHoodRole && hoodAlign ? ` · Plain Top (${hoodAlign})` : ''}
+              </span>
+            </>
           )}
-          <span>
-            {specEntry?.lenLabel ?? 'Length'}:{' '}
-            <strong className="text-slate-900 dark:text-slate-100">{item.lengthOrRadius} mm</strong>
-            {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
-          </span>
         </div>
         {itemSummary?.foldSummaryLabel && (
           <span className="text-amber-700 dark:text-amber-400 font-medium truncate">

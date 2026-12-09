@@ -1,9 +1,11 @@
 import {
   CustomDuctSnapshot,
   CustomDuctTemplate,
+  CustomSpecsRecord,
   DuctItem,
   FabricationSettings,
   InterfaceMode,
+  ItemLibraryEntry,
   ManualNestLayout,
   QuotationConfig,
   SavedJobRecord,
@@ -15,12 +17,14 @@ import {
   INITIAL_CUTTING_LIST,
   normalizeFittingType,
 } from './constants';
+import { SEED_ITEM_LIBRARY } from './itemLibrary';
 
 const DB_NAME = 'imfab_offline_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_JOBS = 'jobs';
 const STORE_META = 'meta';
 const STORE_LIBRARY = 'customLibrary';
+const STORE_ITEM_LIBRARY = 'item_library';
 
 export const LEGACY_STORAGE_KEYS = {
   items: ['imfab_items_v1', 'ductcam_items_v1'],
@@ -41,6 +45,7 @@ interface WorkspaceMetaRecord {
 export interface HydratedWorkspaceState {
   jobs: SavedJobRecord[];
   customLibrary: CustomDuctTemplate[];
+  itemLibrary: ItemLibraryEntry[];
   activeJobId: string;
   interfaceMode: InterfaceMode;
   isDark: boolean;
@@ -149,17 +154,82 @@ export function normalizeCustomLibrary(raw?: unknown): CustomDuctTemplate[] {
   return out;
 }
 
+function normalizeCustomSpecs(raw: unknown): CustomSpecsRecord | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: CustomSpecsRecord = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function normalizeItemLibraryEntry(
+  raw: unknown,
+  idx = 0
+): ItemLibraryEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<ItemLibraryEntry>;
+  if (typeof obj.name !== 'string' || !obj.name.trim()) return null;
+  return {
+    id: typeof obj.id === 'string' && obj.id ? obj.id : `lib-custom-${Date.now()}-${idx}`,
+    code:
+      typeof obj.code === 'string' && obj.code.trim()
+        ? obj.code.trim().toUpperCase()
+        : `CUST-${String(idx + 1).padStart(3, '0')}`,
+    name: obj.name.trim(),
+    category:
+      typeof obj.category === 'string' && obj.category.trim()
+        ? obj.category.trim()
+        : 'Custom',
+    default_material:
+      typeof obj.default_material === 'string' && obj.default_material.trim()
+        ? obj.default_material.trim()
+        : 'GI 1.0mm',
+    has_bought_out_parts: Boolean(obj.has_bought_out_parts),
+    spec_template: obj.spec_template ?? 'generic',
+    default_fitting_type: normalizeFittingType(obj.default_fitting_type),
+    description: typeof obj.description === 'string' ? obj.description : undefined,
+    default_specs: normalizeCustomSpecs(obj.default_specs) ?? {},
+    custom_fields: Array.isArray(obj.custom_fields) ? obj.custom_fields : undefined,
+    is_built_in: Boolean(obj.is_built_in),
+    createdAt:
+      typeof obj.createdAt === 'string' && obj.createdAt
+        ? obj.createdAt
+        : new Date().toISOString(),
+    updatedAt:
+      typeof obj.updatedAt === 'string' && obj.updatedAt
+        ? obj.updatedAt
+        : new Date().toISOString(),
+  };
+}
+
+export function normalizeItemLibrary(raw?: unknown): ItemLibraryEntry[] {
+  if (!Array.isArray(raw)) return SEED_ITEM_LIBRARY;
+  const out: ItemLibraryEntry[] = [];
+  raw.forEach((entry, idx) => {
+    const normalized = normalizeItemLibraryEntry(entry, idx);
+    if (normalized) out.push(normalized);
+  });
+  return out.length > 0 ? out : SEED_ITEM_LIBRARY;
+}
+
 export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((entry, idx) => {
     const it = (entry ?? {}) as Partial<DuctItem>;
     const fittingType = normalizeFittingType(it.fittingType);
     const customData = normalizeCustomSnapshot(it.customData);
+    const custom_specs = normalizeCustomSpecs(it.custom_specs);
     return {
       id: typeof it.id === 'string' && it.id ? it.id : `item-${Date.now()}-${idx}`,
       itemNo: typeof it.itemNo === 'number' && it.itemNo > 0 ? it.itemNo : idx + 1,
       tagSystem: typeof it.tagSystem === 'string' ? it.tagSystem : 'SA-01 Supply',
       fittingType,
+      lib_id: typeof it.lib_id === 'string' && it.lib_id ? it.lib_id : undefined,
+      material: typeof it.material === 'string' && it.material ? it.material : undefined,
+      custom_specs,
       width1: Math.max(40, Number(it.width1) || 400),
       depth1: Math.max(40, Number(it.depth1) || 300),
       width2: Math.max(40, Number(it.width2) || Number(it.width1) || 400),
@@ -171,6 +241,7 @@ export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
       quantity: Math.max(1, Number(it.quantity) || 1),
       foldLayoutMode: it.foldLayoutMode,
       offsetDirection: it.offsetDirection,
+      eccentricAlign: it.eccentricAlign,
       goreCount: it.goreCount,
       notes: typeof it.notes === 'string' ? it.notes : undefined,
       customData,
@@ -211,7 +282,7 @@ export function getInitialLocalSnapshot(): {
   let items = INITIAL_CUTTING_LIST;
   let quote = DEFAULT_QUOTATION_CONFIG;
   let interfaceMode: InterfaceMode = 'simple';
-  let isDark = false;
+  let isDark = true;
 
   try {
     const rawSettings = readFirstLocalStorage(LEGACY_STORAGE_KEYS.settings);
@@ -220,7 +291,7 @@ export function getInitialLocalSnapshot(): {
     const rawItems = readFirstLocalStorage(LEGACY_STORAGE_KEYS.items);
     if (rawItems) {
       const parsedItems = JSON.parse(rawItems);
-      if (Array.isArray(parsedItems)) items = parsedItems;
+      if (Array.isArray(parsedItems)) items = normalizeCuttingItems(parsedItems);
     }
 
     const rawQuote = readFirstLocalStorage(LEGACY_STORAGE_KEYS.quote);
@@ -230,7 +301,8 @@ export function getInitialLocalSnapshot(): {
     if (rawMode === 'advanced') interfaceMode = 'advanced';
 
     const rawTheme = readFirstLocalStorage(LEGACY_STORAGE_KEYS.theme);
-    if (rawTheme === 'dark') isDark = true;
+    if (rawTheme === 'light') isDark = false;
+    else if (rawTheme === 'dark') isDark = true;
   } catch {
     // fallback cleanly to defaults
   }
@@ -267,6 +339,9 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_LIBRARY)) {
         db.createObjectStore(STORE_LIBRARY, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_ITEM_LIBRARY)) {
+        db.createObjectStore(STORE_ITEM_LIBRARY, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
@@ -302,6 +377,68 @@ function idbGetAllLibrary(db: IDBDatabase): Promise<CustomDuctTemplate[]> {
     req.onsuccess = () => resolve((req.result as CustomDuctTemplate[]) ?? []);
     req.onerror = () => reject(req.error);
   });
+}
+
+function idbGetAllItemLibrary(db: IDBDatabase): Promise<ItemLibraryEntry[]> {
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains(STORE_ITEM_LIBRARY)) {
+      resolve([]);
+      return;
+    }
+    const tx = db.transaction(STORE_ITEM_LIBRARY, 'readonly');
+    const req = tx.objectStore(STORE_ITEM_LIBRARY).getAll();
+    req.onsuccess = () => resolve((req.result as ItemLibraryEntry[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveItemLibraryEntryToIdb(entry: ItemLibraryEntry): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_ITEM_LIBRARY, 'readwrite');
+      tx.objectStore(STORE_ITEM_LIBRARY).put(entry);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteItemLibraryEntryFromIdb(entryId: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_ITEM_LIBRARY, 'readwrite');
+      tx.objectStore(STORE_ITEM_LIBRARY).delete(entryId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function replaceAllItemLibraryInIdb(entries: ItemLibraryEntry[]): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_ITEM_LIBRARY, 'readwrite');
+      const store = tx.objectStore(STORE_ITEM_LIBRARY);
+      store.clear();
+      for (const item of entries) {
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
 }
 
 export async function saveCustomTemplateToIdb(tpl: CustomDuctTemplate): Promise<void> {
@@ -437,16 +574,25 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
   const snapshot = getInitialLocalSnapshot();
   try {
     const db = await openDatabase();
-    const [existingJobs, existingMeta, rawLibrary] = await Promise.all([
+    const [existingJobs, existingMeta, rawLibrary, rawItemLibrary] = await Promise.all([
       idbGetAllJobs(db),
       idbGetMeta(db),
       idbGetAllLibrary(db),
+      idbGetAllItemLibrary(db),
     ]);
     db.close();
 
     const customLibrary = normalizeCustomLibrary(rawLibrary).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     );
+
+    let itemLibrary: ItemLibraryEntry[];
+    if (rawItemLibrary.length === 0) {
+      itemLibrary = SEED_ITEM_LIBRARY;
+      await replaceAllItemLibraryInIdb(SEED_ITEM_LIBRARY);
+    } else {
+      itemLibrary = normalizeItemLibrary(rawItemLibrary);
+    }
 
     if (existingJobs.length > 0) {
       const normalizedJobs = existingJobs
@@ -468,6 +614,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
       return {
         jobs: normalizedJobs,
         customLibrary,
+        itemLibrary,
         activeJobId: activeId,
         interfaceMode: existingMeta?.interfaceMode ?? snapshot.interfaceMode,
         isDark: existingMeta?.isDark ?? snapshot.isDark,
@@ -485,6 +632,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
     return {
       jobs: [snapshot.job],
       customLibrary,
+      itemLibrary,
       activeJobId: snapshot.job.id,
       interfaceMode: snapshot.interfaceMode,
       isDark: snapshot.isDark,
@@ -494,6 +642,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
     return {
       jobs: [snapshot.job],
       customLibrary: [],
+      itemLibrary: SEED_ITEM_LIBRARY,
       activeJobId: snapshot.job.id,
       interfaceMode: snapshot.interfaceMode,
       isDark: snapshot.isDark,
@@ -507,7 +656,8 @@ export function createWorkspaceBackup(
   activeJobId: string,
   interfaceMode: InterfaceMode,
   isDark: boolean,
-  customLibrary: CustomDuctTemplate[] = []
+  customLibrary: CustomDuctTemplate[] = [],
+  itemLibrary: ItemLibraryEntry[] = SEED_ITEM_LIBRARY
 ): WorkspaceBackupPayload {
   return {
     app: 'IMfab',
@@ -518,12 +668,14 @@ export function createWorkspaceBackup(
     isDark,
     jobs,
     customLibrary,
+    itemLibrary,
   };
 }
 
 export function parseWorkspaceBackup(rawJson: string): {
   jobs: SavedJobRecord[];
   customLibrary?: CustomDuctTemplate[];
+  itemLibrary?: ItemLibraryEntry[];
   activeJobId?: string;
   interfaceMode?: InterfaceMode;
   isDark?: boolean;
@@ -535,6 +687,10 @@ export function parseWorkspaceBackup(rawJson: string): {
 
   const customLibrary = Array.isArray(parsed.customLibrary)
     ? normalizeCustomLibrary(parsed.customLibrary)
+    : undefined;
+
+  const itemLibrary = Array.isArray(parsed.itemLibrary)
+    ? normalizeItemLibrary(parsed.itemLibrary)
     : undefined;
 
   // Case A: Full multi-job IMfab workspace backup
@@ -565,6 +721,7 @@ export function parseWorkspaceBackup(rawJson: string): {
     return {
       jobs,
       customLibrary,
+      itemLibrary,
       activeJobId: typeof parsed.activeJobId === 'string' ? parsed.activeJobId : jobs[0].id,
       interfaceMode:
         parsed.interfaceMode === 'advanced' || parsed.interfaceMode === 'simple'
@@ -592,6 +749,7 @@ export function parseWorkspaceBackup(rawJson: string): {
     return {
       jobs: [singleJob],
       customLibrary,
+      itemLibrary,
       activeJobId: singleJob.id,
     };
   }

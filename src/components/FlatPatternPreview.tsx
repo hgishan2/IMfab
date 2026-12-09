@@ -79,6 +79,14 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
             <span>Area: {(activePart.grossAreaMm2 / 1_000_000).toFixed(3)} m²</span>
             <span aria-hidden="true">·</span>
             <span>Cut Path: {Math.round(activePart.cutLengthMm)} mm</span>
+            {(activePart.innerHoles?.length ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                  Cutouts / Holes: {activePart.innerHoles!.length}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>Part Wt: {activePart.weightKg.toFixed(2)} kg</span>
           </div>
@@ -239,6 +247,18 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
             strokeLinejoin="miter"
           />
 
+          {/* Internal Holes & Cutouts (Cut Prior to Outer Perimeter) */}
+          {activePart.innerHoles?.map((hole, hi) => (
+            <polygon
+              key={`hole-${hi}`}
+              points={polyPoints(hole)}
+              fill="#09101d"
+              stroke="#fb7185"
+              strokeWidth={Math.max(1.3, viewW * 0.0021)}
+              strokeLinejoin="round"
+            />
+          ))}
+
           {/* Net Geometry Inside Seam/Flange Allowances */}
           {showNetOutline && activePart.netContour && (
             <polygon
@@ -369,6 +389,10 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-sky-400 inline-block" />
               Cut Contour
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-rose-400 inline-block" />
+              Inner Cutouts / Holes
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-amber-400 inline-block" />

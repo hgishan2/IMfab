@@ -22,6 +22,7 @@ export interface FittingCatalogEntry {
   usesAngle: boolean;
   usesGoreCount?: boolean;
   usesOffsetDir?: boolean;
+  usesAlignment?: boolean;
   w1Label: string;
   d1Label: string;
   w2Label: string;
@@ -104,35 +105,37 @@ export const FITTING_CATALOG: FittingCatalogEntry[] = [
     type: 'Concentric Reducer',
     category: 'rectangular',
     shortLabel: 'Concentric Reducer',
-    description: 'Centered 4-panel rectangular transition from W1×D1 to W2×D2.',
+    description: 'Centered or side-flat 4-panel rectangular transition from W1×D1 to W2×D2.',
     isRoundPrimary: false,
     isRoundSecondary: false,
     usesSecondDim: true,
     usesAngle: false,
+    usesAlignment: true,
     w1Label: 'Inlet W1',
     d1Label: 'Inlet D1',
     w2Label: 'Outlet W2',
     d2Label: 'Outlet D2',
     lenLabel: 'Length (L)',
     angleLabel: 'Angle',
-    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0 },
+    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0, eccentricAlign: 'centered' },
   },
   {
     type: 'Eccentric Reducer',
     category: 'rectangular',
     shortLabel: 'Eccentric Reducer',
-    description: 'Flush-side / flat-bottom transition from W1×D1 to W2×D2.',
+    description: 'Side-flat / flush-bottom transition from W1×D1 to W2×D2 with selectable flat side.',
     isRoundPrimary: false,
     isRoundSecondary: false,
     usesSecondDim: true,
     usesAngle: false,
+    usesAlignment: true,
     w1Label: 'Inlet W1',
     d1Label: 'Inlet D1',
     w2Label: 'Outlet W2',
     d2Label: 'Outlet D2',
     lenLabel: 'Length (L)',
     angleLabel: 'Angle',
-    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0 },
+    defaultPatch: { width1: 600, depth1: 350, width2: 400, depth2: 250, lengthOrRadius: 500, angle: 0, eccentricAlign: 'bottom-left-flat' },
   },
   {
     type: 'Offset',
@@ -241,18 +244,19 @@ export const FITTING_CATALOG: FittingCatalogEntry[] = [
     type: 'Round Reducer',
     category: 'round',
     shortLabel: 'Round Reducer / Cone',
-    description: 'Concentric circular cone frustum transition (Ø1 → Ø2 over L).',
+    description: 'Centered (concentric) or side-flat (eccentric) circular cone transition (Ø1 → Ø2 over L).',
     isRoundPrimary: true,
     isRoundSecondary: true,
     usesSecondDim: true,
     usesAngle: false,
+    usesAlignment: true,
     w1Label: 'Inlet Ø1',
     d1Label: 'Inlet Ø1',
     w2Label: 'Outlet Ø2',
     d2Label: 'Outlet Ø2',
     lenLabel: 'Length (L)',
     angleLabel: 'Angle',
-    defaultPatch: { width1: 400, depth1: 400, width2: 250, depth2: 250, lengthOrRadius: 350, angle: 0 },
+    defaultPatch: { width1: 400, depth1: 400, width2: 250, depth2: 250, lengthOrRadius: 350, angle: 0, eccentricAlign: 'centered' },
   },
   {
     type: 'Round Tee / Lateral',
@@ -430,6 +434,14 @@ export const DEFAULT_GAUGE_PROFILES: GaugeSpec[] = [
     densityKgM3: 7850,
     kgPerSqM: 1.2 * 7.85,
   },
+  {
+    id: 'SS304-1.2',
+    label: 'SS 304 1.2mm (Brushed)',
+    thicknessMm: 1.2,
+    material: 'Stainless Steel 304 (Brushed)',
+    densityKgM3: 7930,
+    kgPerSqM: 1.2 * 7.93,
+  },
 ];
 
 export const DEFAULT_SHEET_PRESETS: SheetStockPreset[] = [
@@ -549,7 +561,9 @@ export function getGaugeSpec(
   settings?: FabricationSettings
 ): GaugeSpec {
   const list = settings?.gaugeProfiles ?? DEFAULT_GAUGE_PROFILES;
-  const found = list.find((g) => g.id === gaugeId || g.label === gaugeId);
+  const found =
+    list.find((g) => g.id === gaugeId || g.label === gaugeId) ??
+    DEFAULT_GAUGE_PROFILES.find((g) => g.id === gaugeId || g.label === gaugeId);
   if (found) {
     return {
       ...found,
@@ -688,12 +702,14 @@ export const DEFAULT_QUOTATION_CONFIG: QuotationConfig = {
     '22G': 29,
     '20G': 35,
     '18G': 42,
+    'SS304-1.2': 88,
   },
   ratePerSheetByGauge: {
     '24G': 68,
     '22G': 84,
     '20G': 102,
     '18G': 124,
+    'SS304-1.2': 260,
   },
   cornerUnitPrice: 0.45,
   includeCornersLine: true,

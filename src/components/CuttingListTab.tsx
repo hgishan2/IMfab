@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   XCircle,
   FileCode2,
+  BookOpen,
+  PackageCheck,
 } from 'lucide-react';
 import {
   CustomDuctTemplate,
@@ -18,6 +20,8 @@ import {
   FlangeType,
   FoldLayoutMode,
   GaugeType,
+  ItemLibraryEntry,
+  ReducerAlignment,
 } from '../types/duct';
 import {
   CUSTOM_FITTING_TYPES,
@@ -26,10 +30,20 @@ import {
   RECTANGULAR_FITTING_TYPES,
   ROUND_FITTING_TYPES,
 } from '../lib/constants';
+import {
+  formatCategoryLabel,
+  formatCustomSpecsSummary,
+  getReadinessLabel,
+  inferGaugeFromMaterial,
+  isBoughtOutOrFreeIssue,
+  syncDuctItemEnvelopeFromSpecs,
+} from '../lib/itemLibrary';
 import { computeCornerRequirements, summarizeDuctItem } from '../lib/unfolding';
 import { FlatPatternPreview } from './FlatPatternPreview';
 import { Duct3DPreview } from './Duct3DPreview';
 import { CustomDuctLibraryModal } from './CustomDuctLibraryModal';
+import { ItemLibraryModal } from './ItemLibraryModal';
+import { DynamicSpecFields } from './DynamicSpecFields';
 
 interface CuttingListTabProps {
   items: DuctItem[];
@@ -37,6 +51,7 @@ interface CuttingListTabProps {
   selectedItemId: string | null;
   simpleMode?: boolean;
   customLibrary: CustomDuctTemplate[];
+  itemLibrary: ItemLibraryEntry[];
   onSelectItem: (id: string | null) => void;
   onAddItem: (presetType?: FittingType) => void;
   onDuplicateItem: (id: string) => void;
@@ -47,6 +62,9 @@ interface CuttingListTabProps {
   ) => CustomDuctTemplate;
   onDeleteCustomTemplate: (templateId: string) => void;
   onAddCustomTemplateItem: (tpl: CustomDuctTemplate, qty?: number) => void;
+  onSaveItemLibraryEntry: (entry: ItemLibraryEntry) => void;
+  onDeleteItemLibraryEntry: (entryId: string) => void;
+  onAddLibraryItemToJob: (entry: ItemLibraryEntry) => void;
   onGoToNesting: () => void;
 }
 
@@ -56,6 +74,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   selectedItemId,
   simpleMode = false,
   customLibrary,
+  itemLibrary,
   onSelectItem,
   onAddItem,
   onDuplicateItem,
@@ -64,28 +83,51 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   onSaveCustomTemplate,
   onDeleteCustomTemplate,
   onAddCustomTemplateItem,
+  onSaveItemLibraryEntry,
+  onDeleteItemLibraryEntry,
+  onAddLibraryItemToJob,
   onGoToNesting,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [fittingFilter, setFittingFilter] = useState<string>('ALL');
   const [addPresetValue, setAddPresetValue] = useState<string>('Straight Duct');
   const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
+  const [itemCatalogOpen, setItemCatalogOpen] = useState<boolean>(false);
+
+  const itemLibraryMap = useMemo(() => {
+    const map = new Map<string, ItemLibraryEntry>();
+    for (const entry of itemLibrary) {
+      map.set(entry.id, entry);
+    }
+    return map;
+  }, [itemLibrary]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((it) => {
       const normalized = normalizeFittingType(it.fittingType);
-      if (fittingFilter !== 'ALL' && normalized !== fittingFilter) return false;
+      if (fittingFilter === 'LIBRARY_ITEMS') {
+        if (!it.lib_id) return false;
+      } else if (fittingFilter === 'BOUGHT_OUT') {
+        const libEntry = it.lib_id ? itemLibraryMap.get(it.lib_id) : undefined;
+        if (!isBoughtOutOrFreeIssue(it, libEntry)) return false;
+      } else if (fittingFilter !== 'ALL' && normalized !== fittingFilter) {
+        return false;
+      }
       if (!q) return true;
+      const libEntry = it.lib_id ? itemLibraryMap.get(it.lib_id) : undefined;
       return (
         it.tagSystem.toLowerCase().includes(q) ||
         normalized.toLowerCase().includes(q) ||
         String(it.itemNo).includes(q) ||
+        (libEntry?.code.toLowerCase().includes(q) ?? false) ||
+        (libEntry?.name.toLowerCase().includes(q) ?? false) ||
+        (it.material ?? '').toLowerCase().includes(q) ||
         (it.customData?.name ?? '').toLowerCase().includes(q) ||
         (it.notes ?? '').toLowerCase().includes(q)
       );
     });
-  }, [items, searchQuery, fittingFilter]);
+  }, [items, searchQuery, fittingFilter, itemLibraryMap]);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedItemId) ?? items[0] ?? null,
@@ -95,6 +137,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   const selectedSpec = useMemo(
     () => (selectedItem ? getFittingCatalogEntry(selectedItem.fittingType) : null),
     [selectedItem]
+  );
+
+  const selectedLibraryEntry = useMemo(
+    () => (selectedItem?.lib_id ? itemLibraryMap.get(selectedItem.lib_id) ?? null : null),
+    [selectedItem, itemLibraryMap]
   );
 
   const itemSummaries = useMemo(() => {
@@ -169,6 +216,19 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     if (entry.category === 'round' && row.flangeType === 'TDC/TDF') {
       patch.flangeType = 'Raw Edge';
     }
+    if (nextType === 'Concentric Reducer') {
+      patch.eccentricAlign = 'centered';
+    } else if (nextType === 'Eccentric Reducer') {
+      patch.eccentricAlign =
+        row.eccentricAlign && row.eccentricAlign !== 'centered'
+          ? row.eccentricAlign
+          : 'bottom-left-flat';
+    } else if (nextType === 'Round Reducer') {
+      patch.eccentricAlign =
+        row.eccentricAlign && row.eccentricAlign !== 'centered'
+          ? 'bottom-flat'
+          : 'centered';
+    }
     onUpdateItem(row.id, patch);
   };
 
@@ -218,10 +278,28 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   </option>
                 ))}
               </optgroup>
+              <optgroup label="Specialized Item Library">
+                <option value="LIBRARY_ITEMS">
+                  All Library Items ({items.filter((i) => Boolean(i.lib_id)).length})
+                </option>
+                <option value="BOUGHT_OUT">
+                  Requires Bought-Out / Free-Issue
+                </option>
+              </optgroup>
             </select>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Master HVAC Item Library Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setItemCatalogOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>Item Library ({itemLibrary.length})</span>
+            </button>
+
             {/* Custom DXF Library Upload & Saved Templates Modal Trigger */}
             <button
               type="button"
@@ -243,9 +321,13 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                     setLibraryModalOpen(true);
                     return;
                   }
+                  if (val === '__open_item_library__') {
+                    setItemCatalogOpen(true);
+                    return;
+                  }
                   setAddPresetValue(val);
                 }}
-                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none max-w-48"
+                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none max-w-52"
               >
                 <optgroup label="Rectangular & Transitions">
                   {RECTANGULAR_FITTING_TYPES.map((ft) => (
@@ -261,6 +343,16 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                     </option>
                   ))}
                 </optgroup>
+                <optgroup label="Specialized Item Library">
+                  {itemLibrary.map((libItem) => (
+                    <option key={libItem.id} value={`lib:${libItem.id}`}>
+                      {libItem.code} — {libItem.name}
+                    </option>
+                  ))}
+                  <option value="__open_item_library__">
+                    + Manage / Add Library Items...
+                  </option>
+                </optgroup>
                 <optgroup label="Custom DXF Library">
                   {customLibrary.map((tpl) => (
                     <option key={tpl.id} value={`custom:${tpl.id}`}>
@@ -275,6 +367,16 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (addPresetValue.startsWith('lib:')) {
+                    const libId = addPresetValue.slice(4);
+                    const foundLib = itemLibrary.find((l) => l.id === libId);
+                    if (foundLib) {
+                      onAddLibraryItemToJob(foundLib);
+                    } else {
+                      setItemCatalogOpen(true);
+                    }
+                    return;
+                  }
                   if (addPresetValue.startsWith('custom:')) {
                     const tplId = addPresetValue.slice(7);
                     const found = customLibrary.find((t) => t.id === tplId);
@@ -355,6 +457,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   const isSelected = selectedItem?.id === row.id;
                   const summary = itemSummaries.get(row.id);
                   const entry = getFittingCatalogEntry(row.fittingType);
+                  const libEntry = row.lib_id ? itemLibraryMap.get(row.lib_id) ?? null : null;
+                  const specSummary = libEntry ? formatCustomSpecsSummary(row, libEntry) : '';
+                  const readinessLabel = getReadinessLabel(row, libEntry);
 
                   return (
                     <tr
@@ -391,15 +496,37 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         />
                       </td>
 
-                      <td className="px-2.5 py-1">
+                      <td className="px-2.5 py-1.5">
                         <select
-                          value={entry.type}
+                          value={libEntry ? `lib:${libEntry.id}` : entry.type}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            handleFittingTypeChange(row, e.target.value as FittingType)
-                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val.startsWith('lib:')) {
+                              const nextLib = itemLibraryMap.get(val.slice(4));
+                              if (nextLib) {
+                                const nextSpecs = { ...nextLib.default_specs };
+                                const env = syncDuctItemEnvelopeFromSpecs(nextLib, nextSpecs, settings);
+                                onUpdateItem(row.id, {
+                                  lib_id: nextLib.id,
+                                  material: nextLib.default_material,
+                                  gauge: inferGaugeFromMaterial(nextLib.default_material, settings),
+                                  custom_specs: nextSpecs,
+                                  ...env,
+                                });
+                              }
+                              return;
+                            }
+                            if (row.lib_id) {
+                              onUpdateItem(row.id, {
+                                lib_id: undefined,
+                                custom_specs: undefined,
+                              });
+                            }
+                            handleFittingTypeChange(row, val as FittingType);
+                          }}
                           aria-label={`Fitting type for item ${row.itemNo}`}
-                          className="w-40 px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                          className="w-44 px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600"
                         >
                           <optgroup label="Rectangular & Transitions">
                             {RECTANGULAR_FITTING_TYPES.map((ft) => (
@@ -415,7 +542,14 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                               </option>
                             ))}
                           </optgroup>
-                          {row.fittingType === 'Custom DXF' && (
+                          <optgroup label="Specialized Item Library">
+                            {itemLibrary.map((lib) => (
+                              <option key={lib.id} value={`lib:${lib.id}`}>
+                                {lib.code} — {lib.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {row.fittingType === 'Custom DXF' && !libEntry && (
                             <optgroup label="Custom DXF">
                               <option value="Custom DXF">
                                 {row.customData?.name
@@ -425,6 +559,25 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                             </optgroup>
                           )}
                         </select>
+                        {libEntry && (
+                          <div className="mt-1 space-y-0.5 max-w-xs">
+                            {specSummary && (
+                              <div
+                                title={specSummary}
+                                className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate"
+                              >
+                                {row.material ? `${row.material} · ` : ''}
+                                {specSummary}
+                              </div>
+                            )}
+                            {readinessLabel && (
+                              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[10px] font-medium">
+                                <PackageCheck className="w-3 h-3 shrink-0" />
+                                <span>{readinessLabel}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-2 py-1 text-right">
@@ -713,25 +866,48 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                     <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                     <span>
                       Item #{selectedItem.itemNo} —{' '}
-                      {selectedItem.fittingType === 'Custom DXF' && selectedItem.customData?.name
-                        ? selectedItem.customData.name
-                        : selectedSpec.shortLabel}
+                      {selectedLibraryEntry
+                        ? `${selectedLibraryEntry.code}: ${selectedLibraryEntry.name}`
+                        : selectedItem.fittingType === 'Custom DXF' && selectedItem.customData?.name
+                          ? selectedItem.customData.name
+                          : selectedSpec.shortLabel}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {selectedSpec.description}
+                    {selectedLibraryEntry?.description ?? selectedSpec.description}
                   </p>
                 </div>
                 <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                  {selectedSpec.category === 'round'
-                    ? 'Round/Spiral'
-                    : selectedSpec.category === 'custom'
-                      ? 'Custom DXF'
-                      : 'Rectangular'}
+                  {selectedLibraryEntry
+                    ? formatCategoryLabel(selectedLibraryEntry.category)
+                    : selectedSpec.category === 'round'
+                      ? 'Round/Spiral'
+                      : selectedSpec.category === 'custom'
+                        ? 'Custom DXF'
+                        : 'Rectangular'}
                 </span>
               </div>
 
-              {/* Tailored Dimension Inputs Grid */}
+              {/* Dynamic Item Library Specifications Form OR Standard Fitting Dimensions */}
+              {selectedLibraryEntry ? (
+                <DynamicSpecFields
+                  item={selectedItem}
+                  libraryEntry={selectedLibraryEntry}
+                  settings={settings}
+                  onChangeSpecs={(nextSpecs, envPatch) =>
+                    onUpdateItem(selectedItem.id, {
+                      custom_specs: nextSpecs,
+                      ...envPatch,
+                    })
+                  }
+                  onChangeMaterial={(nextMaterial, inferredGauge) =>
+                    onUpdateItem(selectedItem.id, {
+                      material: nextMaterial,
+                      gauge: inferredGauge,
+                    })
+                  }
+                />
+              ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -896,10 +1072,67 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                     </select>
                   </div>
                 )}
+
+                {selectedSpec.usesAlignment && (
+                  <div className="col-span-2 sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Alignment / Flat Side
+                    </label>
+                    {selectedSpec.type === 'Round Reducer' ? (
+                      <select
+                        value={
+                          selectedItem.eccentricAlign && selectedItem.eccentricAlign !== 'centered'
+                            ? 'bottom-flat'
+                            : 'centered'
+                        }
+                        onChange={(e) =>
+                          onUpdateItem(selectedItem.id, {
+                            eccentricAlign: e.target.value as ReducerAlignment,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="centered">Centered (Concentric)</option>
+                        <option value="bottom-flat">Side Flat (Eccentric)</option>
+                      </select>
+                    ) : (
+                      <select
+                        value={
+                          selectedItem.eccentricAlign ??
+                          (selectedSpec.type === 'Eccentric Reducer'
+                            ? 'bottom-left-flat'
+                            : 'centered')
+                        }
+                        onChange={(e) => {
+                          const nextAlign = e.target.value as ReducerAlignment;
+                          onUpdateItem(selectedItem.id, {
+                            eccentricAlign: nextAlign,
+                            fittingType:
+                              nextAlign === 'centered'
+                                ? 'Concentric Reducer'
+                                : 'Eccentric Reducer',
+                          });
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="centered">Centered (Concentric)</option>
+                        <option value="left-flat">Side Flat — Left</option>
+                        <option value="right-flat">Side Flat — Right</option>
+                        <option value="bottom-flat">Side Flat — Bottom</option>
+                        <option value="top-flat">Side Flat — Top</option>
+                        <option value="bottom-left-flat">Side Flat — Bottom &amp; Left</option>
+                        <option value="bottom-right-flat">Side Flat — Bottom &amp; Right</option>
+                      </select>
+                    )}
+                  </div>
+                )}
               </div>
+              )}
 
               {/* Straight Duct Fold-Optimized Sheet Blank Selector */}
-              {selectedSpec.type === 'Straight Duct' && selectedSummary?.foldOptions && (
+              {!selectedLibraryEntry &&
+                selectedSpec.type === 'Straight Duct' &&
+                selectedSummary?.foldOptions && (
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -966,8 +1199,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 </div>
               )}
 
-              {/* Developed Cut Blanks Summary for Any Fitting */}
-              {selectedSummary && selectedSpec.type !== 'Straight Duct' && (
+              {/* Developed Cut Blanks Summary for Any Fitting or Library Item */}
+              {selectedSummary &&
+                (Boolean(selectedLibraryEntry) || selectedSpec.type !== 'Straight Duct') && (
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                     Developed Cut Blanks ({selectedSummary.parts.length} part type
@@ -1014,6 +1248,17 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         onSaveTemplate={onSaveCustomTemplate}
         onDeleteTemplate={onDeleteCustomTemplate}
         onAddTemplateToList={onAddCustomTemplateItem}
+      />
+
+      {/* Master HVAC Item Library Modal */}
+      <ItemLibraryModal
+        open={itemCatalogOpen}
+        onClose={() => setItemCatalogOpen(false)}
+        library={itemLibrary}
+        settings={settings}
+        onSaveEntry={onSaveItemLibraryEntry}
+        onDeleteEntry={onDeleteItemLibraryEntry}
+        onAddEntryToJob={onAddLibraryItemToJob}
       />
     </div>
   );

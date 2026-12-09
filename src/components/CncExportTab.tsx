@@ -10,8 +10,13 @@ import {
   Printer,
   QrCode,
 } from 'lucide-react';
-import { DuctItem, FabricationSettings, QuotationConfig } from '../types/duct';
+import { DuctItem, FabricationSettings, ItemLibraryEntry, QuotationConfig } from '../types/duct';
 import { getGaugeSpec, isRoundFittingType } from '../lib/constants';
+import {
+  SEED_ITEM_LIBRARY,
+  formatCustomSpecsSummary,
+  getReadinessLabel,
+} from '../lib/itemLibrary';
 import { NestingResult, runSheetNesting } from '../lib/nesting';
 import {
   generateAllSheetsDxfZip,
@@ -31,6 +36,7 @@ interface CncExportTabProps {
   settings: FabricationSettings;
   quote: QuotationConfig;
   nesting?: NestingResult;
+  itemLibrary?: ItemLibraryEntry[];
   onChangeQuote: (next: QuotationConfig) => void;
 }
 
@@ -39,6 +45,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   settings,
   quote,
   nesting: externalNesting,
+  itemLibrary = SEED_ITEM_LIBRARY,
   onChangeQuote,
 }) => {
   const fallbackNesting = useMemo(
@@ -141,7 +148,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   };
 
   const handleDownloadCSV = () => {
-    const csv = generateBomCSV(items, settings);
+    const csv = generateBomCSV(items, settings, itemLibrary);
     const safeName = settings.projectName.replace(/[^a-zA-Z0-9_-]/g, '_');
     triggerFileDownload(`${safeName}_BOM_Schedule.csv`, csv, 'text/csv;charset=utf-8');
   };
@@ -691,30 +698,48 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {items.map((item) => {
                     const summary = summarizeDuctItem(item, settings);
+                    const libEntry = item.lib_id
+                      ? itemLibrary.find((l) => l.id === item.lib_id) ?? null
+                      : null;
+                    const specSummary = libEntry ? formatCustomSpecsSummary(item, libEntry) : '';
+                    const readiness = getReadinessLabel(item, libEntry);
                     return (
                       <tr key={item.id}>
                         <td className="py-2 pr-3 font-mono tabular-nums">{item.itemNo}</td>
                         <td className="py-2 px-3 font-medium">{item.tagSystem}</td>
                         <td className="py-2 px-3">
-                          {item.fittingType === 'Custom DXF' && item.customData?.name
-                            ? `Custom DXF: ${item.customData.name}`
-                            : item.fittingType}
+                          <div>
+                            {libEntry
+                              ? `${libEntry.code} — ${libEntry.name}`
+                              : item.fittingType === 'Custom DXF' && item.customData?.name
+                                ? `Custom DXF: ${item.customData.name}`
+                                : item.fittingType}
+                          </div>
+                          {readiness && (
+                            <div className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                              {readiness}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {isRoundFittingType(item.fittingType)
-                            ? `Ø${item.width1}${item.width2 !== item.width1 ? ` → Ø${item.width2}` : ''}`
-                            : item.fittingType === 'Square-to-Round'
-                              ? `${item.width1}×${item.depth1} → Ø${item.width2}`
-                              : item.fittingType === 'Custom DXF'
-                                ? `${item.width1}×${item.depth1} mm (Depth ${item.lengthOrRadius})`
-                                : `${item.width1}×${item.depth1}${
-                                    item.width2 !== item.width1 || item.depth2 !== item.depth1
-                                      ? ` → ${item.width2}×${item.depth2}`
-                                      : ''
-                                  } · L/R:${item.lengthOrRadius}`}
+                          {libEntry && specSummary ? (
+                            <span>{specSummary}</span>
+                          ) : isRoundFittingType(item.fittingType) ? (
+                            `Ø${item.width1}${item.width2 !== item.width1 ? ` → Ø${item.width2}` : ''} · L/R:${item.lengthOrRadius}`
+                          ) : item.fittingType === 'Square-to-Round' ? (
+                            `${item.width1}×${item.depth1} → Ø${item.width2} · L/R:${item.lengthOrRadius}`
+                          ) : item.fittingType === 'Custom DXF' ? (
+                            `${item.width1}×${item.depth1} mm (Depth ${item.lengthOrRadius})`
+                          ) : (
+                            `${item.width1}×${item.depth1}${
+                              item.width2 !== item.width1 || item.depth2 !== item.depth1
+                                ? ` → ${item.width2}×${item.depth2}`
+                                : ''
+                            } · L/R:${item.lengthOrRadius}`
+                          )}
                         </td>
                         <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-400">
-                          {item.flangeType} · {item.gauge}
+                          {item.flangeType} · {item.material ?? item.gauge}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums">
                           {item.quantity}
@@ -748,7 +773,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
 
       {/* Printable 100x50mm QR Sticker Sheet Section */}
       <div className={reportTab === 'labels' ? 'block' : 'hidden'}>
-        <QrStickerSheet items={items} settings={settings} />
+        <QrStickerSheet items={items} settings={settings} itemLibrary={itemLibrary} />
       </div>
     </div>
   );

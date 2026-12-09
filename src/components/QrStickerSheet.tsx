@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { DuctItem, FabricationSettings } from '../types/duct';
+import { DuctItem, FabricationSettings, ItemLibraryEntry } from '../types/duct';
 import { getGaugeSpec, isRoundFittingType } from '../lib/constants';
+import {
+  SEED_ITEM_LIBRARY,
+  formatCustomSpecsSummary,
+  getReadinessLabel,
+} from '../lib/itemLibrary';
 import { unfoldDuctItem } from '../lib/unfolding';
 
 interface QrStickerSheetProps {
   items: DuctItem[];
   settings: FabricationSettings;
+  itemLibrary?: ItemLibraryEntry[];
 }
 
 export interface StickerRecord {
@@ -18,12 +24,14 @@ export interface StickerRecord {
   sizeText: string;
   flangeType: string;
   gaugeLabel: string;
+  readinessNote?: string | null;
   qrPayload: string;
 }
 
 export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
   items,
   settings,
+  itemLibrary = SEED_ITEM_LIBRARY,
 }) => {
   const [granularity, setGranularity] = useState<'item' | 'blank'>('item');
   const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
@@ -33,6 +41,10 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
 
     for (const item of items) {
       const qty = Math.max(1, item.quantity);
+      const libEntry = item.lib_id
+        ? itemLibrary.find((l) => l.id === item.lib_id) ?? null
+        : null;
+      const readinessNote = getReadinessLabel(item, libEntry);
       const isRadiusElbow =
         item.fittingType === 'Radius Elbow' ||
         item.fittingType === 'Radius Elbow 90°' ||
@@ -44,12 +56,15 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
           : item.width2 !== item.width1 || item.depth2 !== item.depth1
             ? `${item.width1}×${item.depth1} → ${item.width2}×${item.depth2}`
             : `${item.width1}×${item.depth1}`;
-      const fittingLabel =
-        item.fittingType === 'Custom DXF' && item.customData?.name
+      const fittingLabel = libEntry
+        ? `${libEntry.code} — ${libEntry.name}`
+        : item.fittingType === 'Custom DXF' && item.customData?.name
           ? `DXF: ${item.customData.name}`
           : item.fittingType;
-      const sizeBase =
-        item.fittingType === 'Custom DXF'
+      const customSummary = libEntry ? formatCustomSpecsSummary(item, libEntry) : '';
+      const sizeBase = libEntry && customSummary
+        ? customSummary
+        : item.fittingType === 'Custom DXF'
           ? `${Math.round(item.width1)}×${Math.round(item.depth1)} (Depth ${item.lengthOrRadius})`
           : `${dimPart} · ${isRadiusElbow ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
 
@@ -63,7 +78,8 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
             type: fittingLabel,
             size: sizeBase,
             flange: item.flangeType,
-            gauge: item.gauge,
+            material: item.material ?? item.gauge,
+            readiness: readinessNote ?? undefined,
           });
           out.push({
             key: `${item.id}-q${q}`,
@@ -71,9 +87,10 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
             tagSystem: item.tagSystem,
             fittingType: fittingLabel,
             partLabel: fittingLabel,
-            sizeText: `${sizeBase} mm`,
+            sizeText: libEntry ? sizeBase : `${sizeBase} mm`,
             flangeType: item.flangeType,
-            gaugeLabel: getGaugeSpec(item.gauge, settings).label,
+            gaugeLabel: item.material ?? getGaugeSpec(item.gauge, settings).label,
+            readinessNote,
             qrPayload: payload,
           });
         }
@@ -90,17 +107,18 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
               part: p.partName,
               blank: `${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}`,
               flange: item.flangeType,
-              gauge: item.gauge,
+              material: item.material ?? item.gauge,
             });
             out.push({
               key: `${p.partId}-b${b}`,
               partId,
               tagSystem: item.tagSystem,
-              fittingType: item.fittingType,
+              fittingType: fittingLabel,
               partLabel: p.partName,
-              sizeText: `${sizeBase} mm (Blank ${Math.round(p.bboxWidth)}×${Math.round(p.bboxHeight)})`,
+              sizeText: `Blank ${Math.round(p.bboxWidth)}×${Math.round(p.bboxHeight)} mm`,
               flangeType: item.flangeType,
-              gaugeLabel: getGaugeSpec(item.gauge, settings).label,
+              gaugeLabel: item.material ?? getGaugeSpec(item.gauge, settings).label,
+              readinessNote,
               qrPayload: payload,
             });
           }
@@ -109,7 +127,7 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
     }
 
     return out;
-  }, [items, settings, granularity]);
+  }, [items, settings, granularity, itemLibrary]);
 
   useEffect(() => {
     let cancelled = false;
@@ -204,6 +222,11 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
                   <div className="text-[9.5pt] font-semibold text-slate-800 truncate mt-0.5">
                     {st.partLabel}
                   </div>
+                  {st.readinessNote && (
+                    <div className="mt-0.5 inline-block max-w-full px-1 py-px rounded border border-amber-500/60 bg-amber-50 text-amber-800 text-[7pt] font-semibold uppercase tracking-wide truncate">
+                      {st.readinessNote}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-0.5 border-t border-slate-200 pt-1 text-[8.5pt] font-mono tabular-nums">
@@ -211,8 +234,8 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
                     {st.sizeText}
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>Flange: {st.flangeType}</span>
-                    <span>{st.gaugeLabel}</span>
+                    <span className="truncate">Flange: {st.flangeType}</span>
+                    <span className="shrink-0 ml-1">{st.gaugeLabel}</span>
                   </div>
                 </div>
               </div>

@@ -729,6 +729,17 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 strokeWidth={isSelected || hasConflict ? 3.4 : isHovered ? 2.8 : 2}
               />
 
+              {/* Internal Cutouts / Holes */}
+              {(inst.transformedHoles ?? []).map((hole, hi) => (
+                <polygon
+                  key={`${inst.instanceId}-hole-${hi}`}
+                  points={polyPoints(hole)}
+                  fill="#0f172a"
+                  stroke={hasConflict ? '#fca5a5' : '#fb7185'}
+                  strokeWidth={1.6}
+                />
+              ))}
+
               {/* Internal Bend / Flange / Seam Etch Lines */}
               {inst.transformedBendLines.map((bl) => {
                 const color =

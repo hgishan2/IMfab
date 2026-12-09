@@ -17,6 +17,15 @@ export type FoldLayoutMode =
   | 'l-wrapper'
   | 'four-piece';
 
+export type ReducerAlignment =
+  | 'centered'
+  | 'left-flat'
+  | 'right-flat'
+  | 'bottom-flat'
+  | 'top-flat'
+  | 'bottom-left-flat'
+  | 'bottom-right-flat';
+
 export type FittingType =
   // Rectangular & Straight Fittings
   | 'Straight Duct'
@@ -135,11 +144,58 @@ export interface CustomDuctTemplate {
   createdAt: string;
 }
 
+export type ItemLibraryCategory =
+  | 'Damper_Control'
+  | 'Kitchen_Hood'
+  | 'Air_Terminal_Box'
+  | 'Fitting'
+  | 'Custom';
+
+export type ItemSpecTemplateKey =
+  | 'vcd'
+  | 'kitchen_hood_island'
+  | 'kitchen_hood_wall'
+  | 'filter_box'
+  | 'vav_box'
+  | 'gooseneck'
+  | 'generic';
+
+export interface CustomFieldDefinition {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'boolean' | 'select';
+  options?: string[];
+  unit?: string;
+  defaultValue?: string | number | boolean;
+}
+
+export type CustomSpecsRecord = Record<string, string | number | boolean | undefined>;
+
+export interface ItemLibraryEntry {
+  id: string;
+  code: string;
+  name: string;
+  category: ItemLibraryCategory | string;
+  default_material: string;
+  has_bought_out_parts: boolean;
+  spec_template: ItemSpecTemplateKey;
+  default_fitting_type: FittingType;
+  description?: string;
+  default_specs: CustomSpecsRecord;
+  custom_fields?: CustomFieldDefinition[];
+  is_built_in?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DuctItem {
   id: string;
   itemNo: number;
   tagSystem: string;
   fittingType: FittingType;
+  lib_id?: string;
+  material?: string;
+  custom_specs?: CustomSpecsRecord;
   width1: number;
   depth1: number;
   width2: number;
@@ -151,6 +207,7 @@ export interface DuctItem {
   quantity: number;
   foldLayoutMode?: FoldLayoutMode;
   offsetDirection?: 'horizontal' | 'vertical';
+  eccentricAlign?: ReducerAlignment;
   goreCount?: number;
   notes?: string;
   customData?: CustomDuctSnapshot;
@@ -205,6 +262,7 @@ export interface FlatPatternPart {
   seamType: SeamType;
   outerContour: Point2D[];
   netContour?: Point2D[];
+  innerHoles?: Point2D[][];
   bendLines: BendLine[];
   dimensions: DimensionCallout[];
   bboxWidth: number;
@@ -225,6 +283,7 @@ export interface NestedPartInstance {
   placedWidth: number;
   placedHeight: number;
   transformedContour: Point2D[];
+  transformedHoles?: Point2D[][];
   transformedBendLines: BendLine[];
 }
 
@@ -325,4 +384,5 @@ export interface WorkspaceBackupPayload {
   isDark?: boolean;
   jobs: SavedJobRecord[];
   customLibrary?: CustomDuctTemplate[];
+  itemLibrary?: ItemLibraryEntry[];
 }

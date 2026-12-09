@@ -2,6 +2,8 @@ import React from 'react';
 import { DuctItem, FabricationSettings } from '../types/duct';
 import { normalizeFittingType } from '../lib/constants';
 import { scaleCustomPartGeometry } from '../lib/customLibrary';
+import { computeVavBoxDimensions, parseSizePairMm } from '../lib/itemLibrary';
+import { resolveReducerPositions } from '../lib/unfolding';
 
 interface DuctOrthoViewsProps {
   item: DuctItem;
@@ -164,6 +166,281 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
   };
 
   const renderProjection = () => {
+    const specs = item.custom_specs ?? {};
+    const libId = item.lib_id;
+    const isVav =
+      libId === 'lib-unit-vav' || specs.inlet_dia_mm !== undefined || specs.vav_type !== undefined;
+    const isVcd =
+      libId === 'lib-acc-vcd' || specs.blade_action !== undefined || specs.operation !== undefined;
+    const isHoodWall =
+      libId === 'lib-hood-wall' || specs.rear_height_mm !== undefined || specs.front_height_mm !== undefined;
+    const isHoodIsland =
+      !isHoodWall &&
+      (libId === 'lib-hood-isl' || specs.baffle_filter_qty !== undefined || specs.light_cutouts_qty !== undefined);
+    const isFilterBox =
+      libId === 'lib-box-flt' || specs.stages !== undefined || specs.filter_qty !== undefined;
+    const isGooseneck =
+      libId === 'lib-fit-gsn' || specs.bird_mesh !== undefined || specs.drop_length_mm !== undefined;
+
+    // 1A. VAV Terminal Box Assembly (Rectangular Box + Round Inlet Spigot & Damper + DDC Control Box)
+    if (isVav) {
+      const { boxW, boxH, boxL, inletDia } = computeVavBoxDimensions(specs);
+      const isMulti = specs.discharge_config === 'Multi-Spigot Plenum';
+      const spigotProj = 95;
+      const ctrlW = 65;
+
+      if (view === 'front') {
+        const { scale, ox, oy, pw, ph } = fitBox(boxW + ctrlW, boxH);
+        const bw = boxW * scale;
+        const bh = boxH * scale;
+        const cx = ox + bw * 0.5;
+        const cy = oy + bh * 0.5;
+        const rIn = Math.min(bw, bh) * 0.45 * (inletDia / Math.min(boxW, boxH));
+        const rSpigot = Math.max(8, Math.min(Math.min(bw, bh) * 0.44, (inletDia * 0.5) * scale));
+        const ctrlPx = ctrlW * scale;
+        return (
+          <>
+            <rect x={ox} y={oy} width={bw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            <circle cx={cx} cy={cy} r={Math.max(rIn, rSpigot)} fill="rgba(2, 132, 199, 0.22)" stroke={strokeFlange} strokeWidth={1.4} />
+            <line x1={cx - rSpigot * 0.85} y1={cy - 4} x2={cx + rSpigot * 0.85} y2={cy + 4} stroke={strokeSteel} strokeWidth={1.2} />
+            <rect x={ox + bw} y={oy + ph * 0.22} width={ctrlPx} height={ph * 0.56} fill="rgba(2, 132, 199, 0.28)" stroke={strokeSteel} strokeWidth={1.3} />
+            <line x1={ox} y1={cy} x2={ox + bw} y2={cy} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="6 3 2 3" />
+            <DimH x1={ox} x2={ox + bw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`Box W ${boxW} · Ø${inletDia}`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox} xDim={ox - 20} label={`H ${boxH}`} />
+          </>
+        );
+      }
+
+      const spanY = view === 'top' ? boxW + ctrlW : boxH;
+      const totLen = spigotProj + boxL + (isMulti ? 70 : 0);
+      const { scale, ox, oy, pw, ph } = fitBox(totLen, spanY);
+      const spW = spigotProj * scale;
+      const bwPx = boxL * scale;
+      const boxX = ox + spW;
+      const boxHpx = (view === 'top' ? boxW : boxH) * scale;
+      const boxY = oy;
+      const inH = inletDia * scale;
+      const inY = boxY + (boxHpx - inH) * 0.5;
+      return (
+        <>
+          {/* Round Inlet Spigot */}
+          <rect x={ox} y={inY} width={spW} height={inH} fill="rgba(2, 132, 199, 0.22)" stroke={strokeFlange} strokeWidth={1.4} />
+          <line x1={ox + spW * 0.35} y1={inY + 2} x2={ox + spW * 0.65} y2={inY + inH - 2} stroke={strokeSteel} strokeWidth={1.2} />
+          {/* Main VAV Box */}
+          <rect x={boxX} y={boxY} width={bwPx} height={boxHpx} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          {/* DDC Control Box */}
+          {view === 'top' ? (
+            <rect x={boxX + bwPx * 0.14} y={boxY + boxHpx} width={bwPx * 0.3} height={ctrlW * scale} fill="rgba(2, 132, 199, 0.28)" stroke={strokeSteel} strokeWidth={1.2} />
+          ) : (
+            <rect x={boxX + bwPx * 0.14} y={boxY + boxHpx * 0.2} width={bwPx * 0.3} height={boxHpx * 0.6} fill="rgba(2, 132, 199, 0.2)" stroke={strokeDash} strokeWidth={1} strokeDasharray="3 2" />
+          )}
+          {/* Multi-spigot collars if selected */}
+          {isMulti && (
+            <>
+              <rect x={boxX + bwPx} y={boxY + boxHpx * 0.18} width={70 * scale} height={boxHpx * 0.26} fill="rgba(2, 132, 199, 0.22)" stroke={strokeFlange} strokeWidth={1.2} />
+              <rect x={boxX + bwPx} y={boxY + boxHpx * 0.56} width={70 * scale} height={boxHpx * 0.26} fill="rgba(2, 132, 199, 0.22)" stroke={strokeFlange} strokeWidth={1.2} />
+            </>
+          )}
+          <line x1={ox} y1={boxY + boxHpx * 0.5} x2={ox + pw} y2={boxY + boxHpx * 0.5} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="7 3 2 3" />
+          <DimH x1={boxX} x2={boxX + bwPx} yAnchor={boxY + boxHpx} yDim={oy + ph + 18} label={`Box L ${boxL}`} />
+          <DimV y1={boxY} y2={boxY + boxHpx} xAnchor={ox + pw} xDim={ox + pw + 22} label={`${view === 'top' ? `W ${boxW}` : `H ${boxH}`}`} />
+        </>
+      );
+    }
+
+    // 1B. Volume Control Damper (VCD) with Blades & Actuator/Quadrant
+    if (isVcd) {
+      const isRound = specs.shape === 'Round';
+      const bladeCount = Math.max(2, Math.min(6, Math.round(D1 / 125)));
+      if (view === 'front') {
+        if (isRound) {
+          const { ox, oy, pw, ph } = fitBox(W1 + 45, W1);
+          const r = Math.min(pw * 0.85, ph) * 0.5;
+          const cx = ox + r;
+          const cy = oy + ph * 0.5;
+          return (
+            <>
+              <circle cx={cx} cy={cy} r={r} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+              <line x1={cx - r} y1={cy} x2={cx + r + 14} y2={cy} stroke={strokeSteel} strokeWidth={1.4} />
+              <rect x={cx + r + 2} y={cy - 12} width={14} height={24} fill="rgba(2, 132, 199, 0.28)" stroke={strokeSteel} strokeWidth={1.2} />
+              <DimH x1={cx - r} x2={cx + r} yAnchor={cy + r} yDim={oy + ph + 18} label={`VCD Ø${W1}`} />
+            </>
+          );
+        }
+        const { ox, oy, pw, ph } = fitBox(W1 + 45, D1);
+        const bw = pw * 0.88;
+        return (
+          <>
+            <rect x={ox} y={oy} width={bw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            {Array.from({ length: bladeCount }, (_, i) => {
+              const y = oy + ((i + 0.5) / bladeCount) * ph;
+              return <line key={i} x1={ox + 2} y1={y} x2={ox + bw - 2} y2={y} stroke={strokeFlange} strokeWidth={1.3} />;
+            })}
+            <rect x={ox + bw} y={oy + ph * 0.3} width={12} height={ph * 0.4} fill="rgba(2, 132, 199, 0.28)" stroke={strokeSteel} strokeWidth={1.2} />
+            <DimH x1={ox} x2={ox + bw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`W ${W1}`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox} xDim={ox - 20} label={`D ${D1}`} />
+          </>
+        );
+      }
+
+      const dSpan = view === 'top' ? W1 + 45 : D1;
+      const { ox, oy, pw, ph } = fitBox(LR, dSpan);
+      return (
+        <>
+          <rect x={ox} y={oy} width={pw} height={view === 'top' ? ph * 0.88 : ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          {!isRound && view === 'side' && Array.from({ length: bladeCount }, (_, i) => {
+            const cy = oy + ((i + 0.5) / bladeCount) * ph;
+            const tilt = specs.blade_action === 'Parallel' || i % 2 === 0 ? 1 : -1;
+            return <line key={i} x1={ox + pw * 0.25} y1={cy - 6 * tilt} x2={ox + pw * 0.75} y2={cy + 6 * tilt} stroke={strokeSteel} strokeWidth={1.4} />;
+          })}
+          {view === 'top' && (
+            <rect x={ox + pw * 0.35} y={oy + ph * 0.88} width={pw * 0.3} height={ph * 0.12} fill="rgba(2, 132, 199, 0.28)" stroke={strokeSteel} strokeWidth={1.2} />
+          )}
+          <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`Depth ${LR}`} />
+          <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`${view === 'top' ? `W ${W1}` : `H ${D1}`}`} />
+        </>
+      );
+    }
+
+    // 1C. Kitchen Hood (Island & Wall Mounted) — PLAIN TOP WITHOUT OPENING + Centered / Side Flat
+    if (isHoodIsland || isHoodWall) {
+      const isIsland = isHoodIsland;
+      const L = Math.max(400, Number(specs.length_mm || W1) || 2000);
+      const W = Math.max(400, Number(specs.width_mm || D1) || 1100);
+      const frontH = Math.max(200, Number((isIsland ? specs.height_mm : specs.front_height_mm) || LR));
+      const rearH = Math.max(200, Number((isIsland ? specs.height_mm : specs.rear_height_mm) || LR));
+      const maxH = Math.max(frontH, rearH);
+      const sp = parseSizePairMm(String(specs.exhaust_spigot_size ?? '500x350'), 500, 350);
+      const crownL = Math.min(L, Math.max(Math.round(L * 0.65), sp.w + 160));
+      const crownW = Math.min(W, Math.max(Math.round(W * 0.55), sp.h + 140));
+      const hoodAlign = String(specs.hood_alignment ?? 'Centered');
+      const isLeftFlat = hoodAlign === 'Left Side Flat' || hoodAlign === 'Side Flat (Left)';
+      const isRightFlat = hoodAlign === 'Right Side Flat' || hoodAlign === 'Side Flat (Right)';
+      const isFrontFlat = isIsland && hoodAlign === 'Side Flat (Front)';
+      const isRearFlat = isIsland && hoodAlign === 'Side Flat (Rear)';
+
+      const b1L = isLeftFlat ? 0 : isRightFlat ? L - crownL : (L - crownL) / 2;
+      const b1Front = isIsland
+        ? isFrontFlat ? 0 : isRearFlat ? W - crownW : (W - crownW) / 2
+        : 0; // Wall rear edge flush at y=0 (top of plan view)
+
+      if (view === 'top') {
+        const { scale, ox, oy, pw, ph } = fitBox(L, W);
+        const cx0 = ox + b1L * scale;
+        const cy0 = oy + b1Front * scale;
+        const cwPx = crownL * scale;
+        const chPx = crownW * scale;
+        return (
+          <>
+            <rect x={ox} y={oy} width={pw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            {/* Plain Solid Top Crown Deck (No Cutout) */}
+            <rect x={cx0} y={cy0} width={cwPx} height={chPx} fill="rgba(2, 132, 199, 0.22)" stroke={strokeFlange} strokeWidth={1.4} />
+            <line x1={ox} y1={oy} x2={cx0} y2={cy0} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
+            <line x1={ox + pw} y1={oy} x2={cx0 + cwPx} y2={cy0} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
+            <line x1={ox} y1={oy + ph} x2={cx0} y2={cy0 + chPx} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
+            <line x1={ox + pw} y1={oy + ph} x2={cx0 + cwPx} y2={cy0 + chPx} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
+            <text x={cx0 + cwPx / 2} y={cy0 + chPx / 2 + 2} textAnchor="middle" fill="#1e3a8a" fontSize={8.5} fontFamily="JetBrains Mono" fontWeight="700">
+              PLAIN TOP (NO CUTOUT)
+            </text>
+            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`Hood L ${L}`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`W ${W}`} />
+          </>
+        );
+      }
+
+      if (view === 'front') {
+        const { scale, ox, oy, pw, ph } = fitBox(L, maxH);
+        const tx1 = ox + b1L * scale;
+        const tx2 = ox + (b1L + crownL) * scale;
+        const topY = oy + (maxH - rearH) * scale;
+        const botY = oy + ph;
+        return (
+          <>
+            <polygon points={`${ox},${botY} ${ox + pw},${botY} ${tx2},${topY} ${tx1},${topY}`} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            <DimH x1={ox} x2={ox + pw} yAnchor={botY} yDim={botY + 18} label={`L ${L} (${hoodAlign})`} />
+            <DimV y1={topY} y2={botY} xAnchor={ox + pw} xDim={ox + pw + 22} label={`H ${maxH}`} />
+          </>
+        );
+      }
+
+      const { scale, ox, oy, pw, ph } = fitBox(W, maxH);
+      const tx1 = ox + b1Front * scale;
+      const tx2 = ox + (b1Front + crownW) * scale;
+      const yTopRear = oy;
+      const yTopFront = oy + (maxH - frontH) * scale;
+      const botY = oy + ph;
+      return (
+        <>
+          <polygon points={`${ox},${botY} ${ox + pw},${botY} ${tx2},${yTopFront} ${tx1},${yTopRear}`} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          <DimH x1={ox} x2={ox + pw} yAnchor={botY} yDim={botY + 18} label={`W ${W}`} />
+          <DimV y1={yTopRear} y2={botY} xAnchor={ox} xDim={ox - 20} label={`H ${maxH}`} />
+        </>
+      );
+    }
+
+    // 1D. Filter Box & Gooseneck
+    if (isFilterBox) {
+      const boxLen = Math.max(150, Number(specs.box_length_mm || LR));
+      if (view === 'front') {
+        const { ox, oy, pw, ph } = fitBox(W1, D1);
+        return (
+          <>
+            <rect x={ox} y={oy} width={pw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            <rect x={ox + 6} y={oy + 6} width={pw - 12} height={ph - 12} fill="none" stroke={strokeFlange} strokeWidth={1.1} strokeDasharray="5 3" />
+            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`Filter Box ${W1}`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`D ${D1}`} />
+          </>
+        );
+      }
+      const spanY = view === 'top' ? W1 : D1;
+      const { ox, oy, pw, ph } = fitBox(boxLen, spanY);
+      return (
+        <>
+          <rect x={ox} y={oy} width={pw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          <line x1={ox + pw * 0.38} y1={oy} x2={ox + pw * 0.62} y2={oy + ph} stroke={strokeFlange} strokeWidth={1.4} strokeDasharray="4 2" />
+          <rect x={ox + pw * 0.14} y={oy + ph * 0.12} width={pw * 0.72} height={ph * 0.76} fill="none" stroke={strokeDash} strokeWidth={1} strokeDasharray="6 3" />
+          <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`L ${boxLen} · Door: ${specs.access_side ?? 'Right'}`} />
+          <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`${spanY}`} />
+        </>
+      );
+    }
+
+    if (isGooseneck) {
+      const throatR = Math.max(100, Number(specs.throat_radius_mm ?? 200));
+      const dropL = Math.max(100, Number(specs.drop_length_mm ?? 350));
+      const gAng = Number(specs.angle_deg ?? 180);
+      if (view === 'side') {
+        const archW = throatR * 2 + D1 * 2;
+        const archH = throatR + D1 + dropL * 0.4;
+        const { scale, ox, oy, pw, ph } = fitBox(archW, archH);
+        const rIn = throatR * scale;
+        const rOut = (throatR + D1) * scale;
+        const cx = ox + pw * 0.5;
+        const cy = oy + rOut;
+        const baseD = (dropL * 0.35) * scale;
+        return (
+          <>
+            <path
+              d={`M ${cx + rIn} ${cy + baseD} L ${cx + rIn} ${cy} A ${rIn} ${rIn} 0 0 0 ${cx - rIn} ${cy} L ${cx - rIn} ${cy + baseD} L ${cx - rOut} ${cy + baseD} L ${cx - rOut} ${cy} A ${rOut} ${rOut} 0 0 1 ${cx + rOut} ${cy} L ${cx + rOut} ${cy + baseD} Z`}
+              fill={fillSteel}
+              stroke={strokeSteel}
+              strokeWidth={1.6}
+            />
+            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`${gAng}° · R${throatR}`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`Drop ${dropL}`} />
+          </>
+        );
+      }
+      const { ox, oy, pw, ph } = fitBox(W1, view === 'top' ? throatR * 2 + D1 * 2 : D1);
+      return (
+        <>
+          <rect x={ox} y={oy} width={pw} height={ph} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`${W1} · ${specs.bird_mesh ?? 'Mesh'}`} />
+          <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`${D1}`} />
+        </>
+      );
+    }
+
     // 1. Custom DXF Part
     if (ft === 'Custom DXF') {
       if (view === 'top' && item.customData && item.customData.outerContour.length >= 3) {
@@ -406,16 +683,17 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
       );
     }
 
-    // 6. Concentric / Eccentric Reducer
+    // 6. Concentric / Eccentric Reducer (All 7 Alignments)
     if (ft === 'Concentric Reducer' || ft === 'Eccentric Reducer') {
-      const isEcc = ft === 'Eccentric Reducer';
+      const pos = resolveReducerPositions(item, ft === 'Eccentric Reducer');
       if (view === 'front') {
-        const { scale, ox, oy, pw, ph } = fitBox(Math.max(W1, W2), Math.max(D1, D2));
+        const { scale, ox, oy, pw, ph } = fitBox(pos.maxW, pos.maxD);
         const w1p = W1 * scale, d1p = D1 * scale;
         const w2p = W2 * scale, d2p = D2 * scale;
-        const x1 = ox + (pw - w1p) / 2, y1 = oy + (ph - d1p) / 2;
-        const x2 = isEcc ? x1 : ox + (pw - w2p) / 2;
-        const y2 = isEcc ? y1 + d1p - d2p : oy + (ph - d2p) / 2;
+        const x1 = ox + pos.b1L * scale;
+        const y1 = oy + (pos.maxD - pos.b1B - D1) * scale;
+        const x2 = ox + pos.b2L * scale;
+        const y2 = oy + (pos.maxD - pos.b2B - D2) * scale;
         return (
           <>
             <rect x={x1} y={y1} width={w1p} height={d1p} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
@@ -424,23 +702,22 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
             <line x1={x1 + w1p} y1={y1} x2={x2 + w2p} y2={y2} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
             <line x1={x1} y1={y1 + d1p} x2={x2} y2={y2 + d2p} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
             <line x1={x1 + w1p} y1={y1 + d1p} x2={x2 + w2p} y2={y2 + d2p} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
-            <DimH x1={x1} x2={x1 + w1p} yAnchor={y1 + d1p} yDim={oy + ph + 18} label={`W1 ${W1} → W2 ${W2}`} />
-            <DimV y1={y1} y2={y1 + d1p} xAnchor={x1 + w1p} xDim={ox + pw + 22} label={`D1 ${D1}`} />
+            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`W1 ${W1} → W2 ${W2} (${pos.alignLabel})`} />
+            <DimV y1={oy} y2={oy + ph} xAnchor={ox + pw} xDim={ox + pw + 22} label={`D1 ${D1}`} />
           </>
         );
       }
 
-      const s1 = view === 'top' ? W1 : D1;
-      const s2 = view === 'top' ? W2 : D2;
-      const maxS = Math.max(s1, s2);
-      const { scale, ox, oy, pw, ph } = fitBox(LR, maxS);
-      const cy = oy + ph / 2;
-      const h1 = s1 * scale;
-      const h2 = s2 * scale;
-      const yTop1 = isEcc ? oy + ph - h1 : cy - h1 / 2;
-      const yTop2 = isEcc ? oy + ph - h2 : cy - h2 / 2;
-      const yBot1 = yTop1 + h1;
-      const yBot2 = yTop2 + h2;
+      const maxSpan = view === 'top' ? pos.maxW : pos.maxD;
+      const { scale, ox, oy, pw, ph } = fitBox(LR, maxSpan);
+      const yTop1 = view === 'top'
+        ? oy + pos.b1L * scale
+        : oy + (pos.maxD - pos.b1B - D1) * scale;
+      const yBot1 = yTop1 + (view === 'top' ? W1 : D1) * scale;
+      const yTop2 = view === 'top'
+        ? oy + pos.b2L * scale
+        : oy + (pos.maxD - pos.b2B - D2) * scale;
+      const yBot2 = yTop2 + (view === 'top' ? W2 : D2) * scale;
       return (
         <>
           <polygon
@@ -450,8 +727,8 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
             strokeWidth={1.6}
           />
           <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`L ${LR}`} />
-          <DimV y1={yTop1} y2={yBot1} xAnchor={ox} xDim={ox - 20} label={`${s1}`} />
-          <DimV y1={yTop2} y2={yBot2} xAnchor={ox + pw} xDim={ox + pw + 20} label={`${s2}`} />
+          <DimV y1={yTop1} y2={yBot1} xAnchor={ox} xDim={ox - 20} label={`${view === 'top' ? W1 : D1}`} />
+          <DimV y1={yTop2} y2={yBot2} xAnchor={ox + pw} xDim={ox + pw + 20} label={`${view === 'top' ? W2 : D2}`} />
         </>
       );
     }
@@ -680,36 +957,42 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
       );
     }
 
-    // 12. Round Reducer
+    // 12. Round Reducer (Centered vs Side-Flat Eccentric)
     if (ft === 'Round Reducer') {
+      const isSideFlat = Boolean(item.eccentricAlign && item.eccentricAlign !== 'centered');
       if (view === 'front') {
         const maxD = Math.max(W1, W2);
         const { scale, ox, oy, pw, ph } = fitBox(maxD, maxD);
         const cx = ox + pw / 2;
-        const cy = oy + ph / 2;
         const r1 = (W1 * scale) / 2;
         const r2 = (W2 * scale) / 2;
+        const cy1 = oy + ph / 2;
+        const cy2 = isSideFlat ? cy1 + (r1 - r2) : cy1;
         return (
           <>
-            <circle cx={cx} cy={cy} r={r1} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
-            <circle cx={cx} cy={cy} r={r2} fill="rgba(2, 132, 199, 0.2)" stroke={strokeFlange} strokeWidth={1.4} />
-            <line x1={cx - r1 - 5} y1={cy} x2={cx + r1 + 5} y2={cy} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="6 3 2 3" />
-            <line x1={cx} y1={cy - r1 - 5} x2={cx} y2={cy + r1 + 5} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="6 3 2 3" />
-            <DimH x1={cx - r1} x2={cx + r1} yAnchor={cy + Math.max(r1, r2)} yDim={oy + ph + 18} label={`Ø1 ${W1} → Ø2 ${W2}`} />
+            <circle cx={cx} cy={cy1} r={r1} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+            <circle cx={cx} cy={cy2} r={r2} fill="rgba(2, 132, 199, 0.2)" stroke={strokeFlange} strokeWidth={1.4} />
+            <line x1={cx - r1 - 5} y1={cy1} x2={cx + r1 + 5} y2={cy1} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="6 3 2 3" />
+            <line x1={cx} y1={cy1 - r1 - 5} x2={cx} y2={cy1 + r1 + 5} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="6 3 2 3" />
+            <DimH x1={cx - r1} x2={cx + r1} yAnchor={cy1 + Math.max(r1, r2)} yDim={oy + ph + 18} label={`Ø1 ${W1} → Ø2 ${W2}${isSideFlat ? ' (Flat)' : ''}`} />
           </>
         );
       }
       const { scale, ox, oy, pw, ph } = fitBox(LR, Math.max(W1, W2));
       const cy = oy + ph / 2;
-      const h1 = (W1 * scale) / 2;
-      const h2 = (W2 * scale) / 2;
+      const h1 = W1 * scale;
+      const h2 = W2 * scale;
+      const yTop1 = isSideFlat && view === 'side' ? oy + ph - h1 : cy - h1 / 2;
+      const yTop2 = isSideFlat && view === 'side' ? oy + ph - h2 : cy - h2 / 2;
+      const yBot1 = yTop1 + h1;
+      const yBot2 = yTop2 + h2;
       return (
         <>
-          <polygon points={`${ox},${cy - h1} ${ox + pw},${cy - h2} ${ox + pw},${cy + h2} ${ox},${cy + h1}`} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
+          <polygon points={`${ox},${yTop1} ${ox + pw},${yTop2} ${ox + pw},${yBot2} ${ox},${yBot1}`} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
           <line x1={ox} y1={cy} x2={ox + pw} y2={cy} stroke={strokeCenter} strokeWidth={0.8} strokeDasharray="7 3 2 3" />
-          <DimH x1={ox} x2={ox + pw} yAnchor={cy + Math.max(h1, h2)} yDim={oy + ph + 18} label={`L ${LR}`} />
-          <DimV y1={cy - h1} y2={cy + h1} xAnchor={ox} xDim={ox - 20} label={`Ø${W1}`} />
-          <DimV y1={cy - h2} y2={cy + h2} xAnchor={ox + pw} xDim={ox + pw + 20} label={`Ø${W2}`} />
+          <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`L ${LR}`} />
+          <DimV y1={yTop1} y2={yBot1} xAnchor={ox} xDim={ox - 20} label={`Ø${W1}`} />
+          <DimV y1={yTop2} y2={yBot2} xAnchor={ox + pw} xDim={ox + pw + 20} label={`Ø${W2}`} />
         </>
       );
     }

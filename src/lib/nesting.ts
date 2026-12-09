@@ -27,6 +27,7 @@ interface ShapeVariant {
   w: number;
   h: number;
   localPoly: Point2D[];
+  localHoles: Point2D[][];
   localBends: BendLine[];
   edgeAabbs: AABB[];
   fillRatio: number;
@@ -76,9 +77,11 @@ function rotateContourAndBends(
   w: number;
   h: number;
   localPoly: Point2D[];
+  localHoles: Point2D[][];
   localBends: BendLine[];
 } {
   const norm = normalizeDeg(deg);
+  const srcHoles = part.innerHoles ?? [];
   if (norm === 0 || norm === 90 || norm === 180 || norm === 270) {
     const d = norm as AutoRotationDeg;
     const w = d === 90 || d === 270 ? part.bboxHeight : part.bboxWidth;
@@ -88,6 +91,9 @@ function rotateContourAndBends(
       w,
       h,
       localPoly: part.outerContour.map((p) => rotatePoint90(p, part.bboxWidth, part.bboxHeight, d)),
+      localHoles: srcHoles.map((hole) =>
+        hole.map((p) => rotatePoint90(p, part.bboxWidth, part.bboxHeight, d))
+      ),
       localBends: part.bendLines.map((bl) => ({
         ...bl,
         p1: rotatePoint90(bl.p1, part.bboxWidth, part.bboxHeight, d),
@@ -134,6 +140,7 @@ function rotateContourAndBends(
     w: Number((maxX - minX).toFixed(2)),
     h: Number((maxY - minY).toFixed(2)),
     localPoly: rawPoly.map(shift),
+    localHoles: srcHoles.map((hole) => hole.map((p) => shift(rotRaw(p)))),
     localBends: part.bendLines.map((bl) => ({
       ...bl,
       p1: shift(rotRaw(bl.p1)),
@@ -198,7 +205,7 @@ function extractConcaveAnchors(
 }
 
 function buildShapeVariant(part: FlatPatternPart, rawDeg: RotationDeg): ShapeVariant {
-  const { deg, w, h, localPoly, localBends } = rotateContourAndBends(part, rawDeg);
+  const { deg, w, h, localPoly, localHoles, localBends } = rotateContourAndBends(part, rawDeg);
   const edgeAabbs: AABB[] = [];
   for (let i = 0; i < localPoly.length; i++) {
     const a = localPoly[i];
@@ -221,6 +228,7 @@ function buildShapeVariant(part: FlatPatternPart, rawDeg: RotationDeg): ShapeVar
     w,
     h,
     localPoly,
+    localHoles,
     localBends,
     edgeAabbs,
     fillRatio,
@@ -451,10 +459,13 @@ function buildPlacedInstance(
   x: number,
   y: number
 ): PlacedPolygon {
-  const { part, deg, w, h, localPoly, localBends, edgeAabbs } = variant;
+  const { part, deg, w, h, localPoly, localHoles, localBends, edgeAabbs } = variant;
   const rx = Number(x.toFixed(2));
   const ry = Number(y.toFixed(2));
   const transformedOuter = localPoly.map((p) => translatePoint(p, rx, ry));
+  const transformedHoles = localHoles.map((hole) =>
+    hole.map((p) => translatePoint(p, rx, ry))
+  );
   const rotatedBends = localBends.map((bl) => ({
     ...bl,
     p1: translatePoint(bl.p1, rx, ry),
@@ -477,6 +488,7 @@ function buildPlacedInstance(
       placedWidth: w,
       placedHeight: h,
       transformedContour: transformedOuter,
+      transformedHoles: transformedHoles.length > 0 ? transformedHoles : undefined,
       transformedBendLines: rotatedBends,
     },
   };
@@ -1473,7 +1485,7 @@ export function computePartsSignature(
     const qty = Math.max(1, it.quantity);
     for (const p of parts) {
       tokens.push(
-        `${p.partId}:${p.partName}:${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}:${p.gauge}:${p.quantityPerFitting * qty}`
+        `${p.partId}:${p.partName}:${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}:h${p.innerHoles?.length ?? 0}:${p.gauge}:${p.quantityPerFitting * qty}`
       );
     }
   }
@@ -1481,7 +1493,7 @@ export function computePartsSignature(
 }
 
 /**
- * Computes transformed contour, bend lines, and bounding box for a placed part at (x, y, rotationDeg)
+ * Computes transformed contour, internal cutouts/holes, bend lines, and bounding box for a placed part at (x, y, rotationDeg)
  */
 export function transformPlacedInstance(
   part: FlatPatternPart,
@@ -1490,11 +1502,14 @@ export function transformPlacedInstance(
   y: number,
   rotationDeg: number
 ): NestedPartInstance {
-  const { deg, w, h, localPoly, localBends } = rotateContourAndBends(part, rotationDeg);
+  const { deg, w, h, localPoly, localHoles, localBends } = rotateContourAndBends(part, rotationDeg);
   const rx = Number(x.toFixed(1));
   const ry = Number(y.toFixed(1));
 
   const transformedContour = localPoly.map((p) => translatePoint(p, rx, ry));
+  const transformedHoles = localHoles.map((hole) =>
+    hole.map((p) => translatePoint(p, rx, ry))
+  );
   const transformedBendLines = localBends.map((bl) => ({
     ...bl,
     p1: translatePoint(bl.p1, rx, ry),
@@ -1510,6 +1525,7 @@ export function transformPlacedInstance(
     placedWidth: Number(w.toFixed(2)),
     placedHeight: Number(h.toFixed(2)),
     transformedContour,
+    transformedHoles: transformedHoles.length > 0 ? transformedHoles : undefined,
     transformedBendLines,
   };
 }

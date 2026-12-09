@@ -47,14 +47,43 @@ export function computePolygonPerimeter(pts: Point2D[]): number {
   return total;
 }
 
+function makeCircleHole(
+  cx: number,
+  cy: number,
+  diameterMm: number,
+  steps = 20
+): Point2D[] {
+  const r = Math.max(1.5, diameterMm * 0.5);
+  const pts: Point2D[] = [];
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    pts.push({
+      x: Number((cx + r * Math.cos(a)).toFixed(2)),
+      y: Number((cy + r * Math.sin(a)).toFixed(2)),
+    });
+  }
+  return pts;
+}
+
+function makeRectHole(x: number, y: number, w: number, h: number): Point2D[] {
+  return [
+    { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) },
+    { x: Number((x + w).toFixed(2)), y: Number(y.toFixed(2)) },
+    { x: Number((x + w).toFixed(2)), y: Number((y + h).toFixed(2)) },
+    { x: Number(x.toFixed(2)), y: Number((y + h).toFixed(2)) },
+  ];
+}
+
 function normalizePartGeometry(
   outerContour: Point2D[],
   netContour: Point2D[] | undefined,
+  innerHoles: Point2D[][] | undefined,
   bendLines: BendLine[],
   dimensions: DimensionCallout[]
 ): {
   outerContour: Point2D[];
   netContour?: Point2D[];
+  innerHoles?: Point2D[][];
   bendLines: BendLine[];
   dimensions: DimensionCallout[];
   bboxWidth: number;
@@ -77,9 +106,17 @@ function normalizePartGeometry(
     y: Number((p.y - minY).toFixed(2)),
   });
 
+  const shiftedHoles =
+    innerHoles && innerHoles.length > 0
+      ? innerHoles
+          .filter((h) => h.length >= 3)
+          .map((h) => h.map(shift))
+      : undefined;
+
   return {
     outerContour: outerContour.map(shift),
     netContour: netContour?.map(shift),
+    innerHoles: shiftedHoles && shiftedHoles.length > 0 ? shiftedHoles : undefined,
     bendLines: bendLines.map((b) => ({
       ...b,
       p1: shift(b.p1),
@@ -106,6 +143,7 @@ function buildPart(
     foldTypeLabel?: string;
     outerContour: Point2D[];
     netContour?: Point2D[];
+    innerHoles?: Point2D[][];
     bendLines: BendLine[];
     dimensions: DimensionCallout[];
     quantityPerFitting: number;
@@ -114,15 +152,25 @@ function buildPart(
   const norm = normalizePartGeometry(
     config.outerContour,
     config.netContour,
+    config.innerHoles,
     config.bendLines,
     config.dimensions
   );
 
   const grossAreaMm2 = computePolygonArea(norm.outerContour);
-  const netAreaMm2 = norm.netContour ? computePolygonArea(norm.netContour) : grossAreaMm2;
-  const cutLengthMm = computePolygonPerimeter(norm.outerContour);
+  const holesAreaMm2 = (norm.innerHoles ?? []).reduce(
+    (sum, h) => sum + computePolygonArea(h),
+    0
+  );
+  const holesPerimMm = (norm.innerHoles ?? []).reduce(
+    (sum, h) => sum + computePolygonPerimeter(h),
+    0
+  );
+  const baseNet = norm.netContour ? computePolygonArea(norm.netContour) : grossAreaMm2;
+  const netAreaMm2 = Math.max(0, baseNet - holesAreaMm2);
+  const cutLengthMm = computePolygonPerimeter(norm.outerContour) + holesPerimMm;
   const gaugeSpec = getGaugeSpec(item.gauge, settings);
-  const weightKg = (grossAreaMm2 / 1_000_000) * gaugeSpec.kgPerSqM;
+  const weightKg = (Math.max(0, grossAreaMm2 - holesAreaMm2 * 0.5) / 1_000_000) * gaugeSpec.kgPerSqM;
 
   return {
     partId: `${item.id}-${config.partSuffix}`,
@@ -139,6 +187,7 @@ function buildPart(
     seamType: settings.seamType,
     outerContour: norm.outerContour,
     netContour: norm.netContour,
+    innerHoles: norm.innerHoles,
     bendLines: norm.bendLines,
     dimensions: norm.dimensions,
     bboxWidth: norm.bboxWidth,
@@ -1133,10 +1182,73 @@ function unfoldSquareToRound(item: DuctItem, settings: FabricationSettings): Fla
   return [part];
 }
 
-/**
- * 5. Concentric Reducer
- */
-function unfoldConcentricReducer(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
+export function resolveReducerPositions(
+  item: DuctItem,
+  defaultEccentric = false
+): {
+  b1L: number;
+  b2L: number;
+  b1B: number;
+  b2B: number;
+  maxW: number;
+  maxD: number;
+  alignLabel: string;
+} {
+  const W1 = Math.max(50, item.width1);
+  const D1 = Math.max(50, item.depth1);
+  const W2 = Math.max(50, item.width2 || W1);
+  const D2 = Math.max(50, item.depth2 || D1);
+  const maxW = Math.max(W1, W2);
+  const maxD = Math.max(D1, D2);
+
+  const align = item.eccentricAlign ?? (defaultEccentric ? 'bottom-left-flat' : 'centered');
+
+  let b1L = (maxW - W1) / 2;
+  let b2L = (maxW - W2) / 2;
+  if (align === 'left-flat' || align === 'bottom-left-flat') {
+    b1L = 0;
+    b2L = 0;
+  } else if (align === 'right-flat' || align === 'bottom-right-flat') {
+    b1L = maxW - W1;
+    b2L = maxW - W2;
+  }
+
+  let b1B = (maxD - D1) / 2;
+  let b2B = (maxD - D2) / 2;
+  if (align === 'bottom-flat' || align === 'bottom-left-flat' || align === 'bottom-right-flat') {
+    b1B = 0;
+    b2B = 0;
+  } else if (align === 'top-flat') {
+    b1B = maxD - D1;
+    b2B = maxD - D2;
+  }
+
+  const labelMap: Record<string, string> = {
+    centered: 'Centered',
+    'left-flat': 'Left Flat',
+    'right-flat': 'Right Flat',
+    'bottom-flat': 'Bottom Flat',
+    'top-flat': 'Top Flat',
+    'bottom-left-flat': 'Bottom-Left Flat',
+    'bottom-right-flat': 'Bottom-Right Flat',
+  };
+
+  return {
+    b1L,
+    b2L,
+    b1B,
+    b2B,
+    maxW,
+    maxD,
+    alignLabel: labelMap[align] ?? 'Centered',
+  };
+}
+
+function unfoldAlignedRectReducer(
+  item: DuctItem,
+  settings: FabricationSettings,
+  defaultEccentric: boolean
+): FlatPatternPart[] {
   const W1 = Math.max(50, item.width1);
   const D1 = Math.max(50, item.depth1);
   const W2 = Math.max(50, item.width2 || W1);
@@ -1145,137 +1257,151 @@ function unfoldConcentricReducer(item: DuctItem, settings: FabricationSettings):
   const F = getFlangeAllowanceMm(item.flangeType, settings);
   const S = getLockProfile(settings.seamType, settings);
 
-  const slantTB = Number(Math.hypot(L, (D1 - D2) / 2).toFixed(1));
-  const maxWTB = Math.max(W1, W2);
-  const b1L_tb = (maxWTB - W1) / 2;
-  const b1R_tb = b1L_tb + W1;
-  const b2L_tb = (maxWTB - W2) / 2;
-  const b2R_tb = b2L_tb + W2;
+  const { b1L, b2L, b1B, b2B, alignLabel } = resolveReducerPositions(item, defaultEccentric);
+  const b1R = b1L + W1;
+  const b2R = b2L + W2;
+  const b1T = b1B + D1;
+  const b2T = b2B + D2;
 
-  const tb = buildTrapezoidPanel(b1L_tb, b1R_tb, b2L_tb, b2R_tb, slantTB, F, S.maleMm, S.maleMm);
-  const tbPart = buildPart(item, settings, {
-    partSuffix: 'con-tb',
-    partName: `Top / Bottom Panel (${W1}→${W2})`,
-    foldCount: 0,
-    foldTypeLabel: '4-Piece Tapered Panel',
-    outerContour: tb.outer,
-    netContour: tb.net,
-    bendLines: tb.bendLines,
-    dimensions: [
-      { id: 'tb-w1', p1: { x: b1L_tb, y: 0 }, p2: { x: b1R_tb, y: 0 }, label: `W1 ${W1}`, offset: -26 },
-      { id: 'tb-w2', p1: { x: b2L_tb, y: F * 2 + slantTB }, p2: { x: b2R_tb, y: F * 2 + slantTB }, label: `W2 ${W2}`, offset: 26 },
-      { id: 'tb-sl', p1: { x: Math.max(b1R_tb, b2R_tb) + S.maleMm, y: F }, p2: { x: Math.max(b1R_tb, b2R_tb) + S.maleMm, y: F + slantTB }, label: `SLANT ${slantTB} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 2,
-  });
+  const slantBot = Number(Math.hypot(L, b2B - b1B).toFixed(1));
+  const slantTop = Number(Math.hypot(L, b2T - b1T).toFixed(1));
+  const slantLeft = Number(Math.hypot(L, b2L - b1L).toFixed(1));
+  const slantRight = Number(Math.hypot(L, b2R - b1R).toFixed(1));
 
-  const slantLR = Number(Math.hypot(L, (W1 - W2) / 2).toFixed(1));
-  const maxDLR = Math.max(D1, D2);
-  const b1L_lr = (maxDLR - D1) / 2;
-  const b1R_lr = b1L_lr + D1;
-  const b2L_lr = (maxDLR - D2) / 2;
-  const b2R_lr = b2L_lr + D2;
+  const tbSame = Math.abs(slantBot - slantTop) < 0.2;
+  const lrSame = Math.abs(slantLeft - slantRight) < 0.2;
+  const parts: FlatPatternPart[] = [];
 
-  const lr = buildTrapezoidPanel(b1L_lr, b1R_lr, b2L_lr, b2R_lr, slantLR, F, S.femaleMm, S.femaleMm);
-  const lrPart = buildPart(item, settings, {
-    partSuffix: 'con-lr',
-    partName: `Side Panel (${D1}→${D2})`,
-    foldCount: 0,
-    foldTypeLabel: '4-Piece Tapered Panel',
-    outerContour: lr.outer,
-    netContour: lr.net,
-    bendLines: lr.bendLines,
-    dimensions: [
-      { id: 'lr-d1', p1: { x: b1L_lr, y: 0 }, p2: { x: b1R_lr, y: 0 }, label: `D1 ${D1}`, offset: -26 },
-      { id: 'lr-d2', p1: { x: b2L_lr, y: F * 2 + slantLR }, p2: { x: b2R_lr, y: F * 2 + slantLR }, label: `D2 ${D2}`, offset: 26 },
-      { id: 'lr-sl', p1: { x: Math.max(b1R_lr, b2R_lr) + S.femaleMm, y: F }, p2: { x: Math.max(b1R_lr, b2R_lr) + S.femaleMm, y: F + slantLR }, label: `SLANT ${slantLR} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 2,
-  });
+  if (tbSame) {
+    const tb = buildTrapezoidPanel(b1L, b1R, b2L, b2R, slantBot, F, S.maleMm, S.maleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-tb',
+        partName: `Top / Bottom Panel (${W1}→${W2})`,
+        foldCount: 0,
+        foldTypeLabel: `${alignLabel} Tapered Panel`,
+        outerContour: tb.outer,
+        netContour: tb.net,
+        bendLines: tb.bendLines,
+        dimensions: [
+          { id: 'tb-w1', p1: { x: b1L, y: 0 }, p2: { x: b1R, y: 0 }, label: `W1 ${W1}`, offset: -26 },
+          { id: 'tb-w2', p1: { x: b2L, y: F * 2 + slantBot }, p2: { x: b2R, y: F * 2 + slantBot }, label: `W2 ${W2}`, offset: 26 },
+          { id: 'tb-sl', p1: { x: Math.max(b1R, b2R) + S.maleMm, y: F }, p2: { x: Math.max(b1R, b2R) + S.maleMm, y: F + slantBot }, label: `SLANT ${slantBot} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 2,
+      })
+    );
+  } else {
+    const bot = buildTrapezoidPanel(b1L, b1R, b2L, b2R, slantBot, F, S.maleMm, S.maleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-bot',
+        partName: slantBot <= L + 0.2 ? `Bottom Flat Panel (${W1}→${W2})` : `Bottom Panel (${W1}→${W2})`,
+        foldCount: 0,
+        foldTypeLabel: slantBot <= L + 0.2 ? 'Flush Flat Panel' : 'Sloped Panel',
+        outerContour: bot.outer,
+        netContour: bot.net,
+        bendLines: bot.bendLines,
+        dimensions: [
+          { id: 'rb-w1', p1: { x: b1L, y: 0 }, p2: { x: b1R, y: 0 }, label: `W1 ${W1}`, offset: -26 },
+          { id: 'rb-w2', p1: { x: b2L, y: F * 2 + slantBot }, p2: { x: b2R, y: F * 2 + slantBot }, label: `W2 ${W2}`, offset: 26 },
+          { id: 'rb-sl', p1: { x: Math.max(b1R, b2R) + S.maleMm, y: F }, p2: { x: Math.max(b1R, b2R) + S.maleMm, y: F + slantBot }, label: `LEN ${slantBot} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
 
-  return [tbPart, lrPart];
+    const top = buildTrapezoidPanel(b1L, b1R, b2L, b2R, slantTop, F, S.maleMm, S.maleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-top',
+        partName: slantTop <= L + 0.2 ? `Top Flat Panel (${W1}→${W2})` : `Top Sloped Panel (${W1}→${W2})`,
+        foldCount: 0,
+        foldTypeLabel: slantTop <= L + 0.2 ? 'Flush Flat Panel' : 'Sloped Panel',
+        outerContour: top.outer,
+        netContour: top.net,
+        bendLines: top.bendLines,
+        dimensions: [
+          { id: 'rt-w1', p1: { x: b1L, y: 0 }, p2: { x: b1R, y: 0 }, label: `W1 ${W1}`, offset: -26 },
+          { id: 'rt-sl', p1: { x: Math.max(b1R, b2R) + S.maleMm, y: F }, p2: { x: Math.max(b1R, b2R) + S.maleMm, y: F + slantTop }, label: `SLANT ${slantTop} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+  }
+
+  if (lrSame) {
+    const lr = buildTrapezoidPanel(b1B, b1T, b2B, b2T, slantLeft, F, S.femaleMm, S.femaleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-lr',
+        partName: `Left / Right Side (${D1}→${D2})`,
+        foldCount: 0,
+        foldTypeLabel: `${alignLabel} Tapered Side`,
+        outerContour: lr.outer,
+        netContour: lr.net,
+        bendLines: lr.bendLines,
+        dimensions: [
+          { id: 'lr-d1', p1: { x: b1B, y: 0 }, p2: { x: b1T, y: 0 }, label: `D1 ${D1}`, offset: -26 },
+          { id: 'lr-d2', p1: { x: b2B, y: F * 2 + slantLeft }, p2: { x: b2T, y: F * 2 + slantLeft }, label: `D2 ${D2}`, offset: 26 },
+          { id: 'lr-sl', p1: { x: Math.max(b1T, b2T) + S.femaleMm, y: F }, p2: { x: Math.max(b1T, b2T) + S.femaleMm, y: F + slantLeft }, label: `SLANT ${slantLeft} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 2,
+      })
+    );
+  } else {
+    const left = buildTrapezoidPanel(b1B, b1T, b2B, b2T, slantLeft, F, S.femaleMm, S.femaleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-left',
+        partName: slantLeft <= L + 0.2 ? `Left Flat Side (${D1}→${D2})` : `Left Sloped Side (${D1}→${D2})`,
+        foldCount: 0,
+        foldTypeLabel: slantLeft <= L + 0.2 ? 'Flush Flat Side' : 'Sloped Side',
+        outerContour: left.outer,
+        netContour: left.net,
+        bendLines: left.bendLines,
+        dimensions: [
+          { id: 'rl-d1', p1: { x: b1B, y: 0 }, p2: { x: b1T, y: 0 }, label: `D1 ${D1}`, offset: -26 },
+          { id: 'rl-sl', p1: { x: Math.max(b1T, b2T) + S.femaleMm, y: F }, p2: { x: Math.max(b1T, b2T) + S.femaleMm, y: F + slantLeft }, label: `LEN ${slantLeft} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+
+    const right = buildTrapezoidPanel(b1B, b1T, b2B, b2T, slantRight, F, S.femaleMm, S.femaleMm);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'red-right',
+        partName: slantRight <= L + 0.2 ? `Right Flat Side (${D1}→${D2})` : `Right Sloped Side (${D1}→${D2})`,
+        foldCount: 0,
+        foldTypeLabel: slantRight <= L + 0.2 ? 'Flush Flat Side' : 'Sloped Side',
+        outerContour: right.outer,
+        netContour: right.net,
+        bendLines: right.bendLines,
+        dimensions: [
+          { id: 'rr-d1', p1: { x: b1B, y: 0 }, p2: { x: b1T, y: 0 }, label: `D1 ${D1}`, offset: -26 },
+          { id: 'rr-sl', p1: { x: Math.max(b1T, b2T) + S.femaleMm, y: F }, p2: { x: Math.max(b1T, b2T) + S.femaleMm, y: F + slantRight }, label: `SLANT ${slantRight} mm`, offset: 38 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+  }
+
+  return parts;
 }
 
 /**
- * 6. Eccentric Reducer
+ * 5. Concentric Reducer (supports Centered or Side-Flat alignment)
+ */
+function unfoldConcentricReducer(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
+  return unfoldAlignedRectReducer(item, settings, false);
+}
+
+/**
+ * 6. Eccentric Reducer (supports Side-Flat / Flush Bottom / Centered alignment)
  */
 function unfoldEccentricReducer(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
-  const W1 = Math.max(50, item.width1);
-  const D1 = Math.max(50, item.depth1);
-  const W2 = Math.max(50, item.width2 || W1);
-  const D2 = Math.max(50, item.depth2 || D1);
-  const L = Math.max(80, item.lengthOrRadius || 400);
-  const F = getFlangeAllowanceMm(item.flangeType, settings);
-  const S = getLockProfile(settings.seamType, settings);
-
-  const bot = buildTrapezoidPanel(0, W1, 0, W2, L, F, S.maleMm, S.maleMm);
-  const botPart = buildPart(item, settings, {
-    partSuffix: 'ecc-bot',
-    partName: `Bottom Flat Panel (${W1}→${W2})`,
-    foldCount: 0,
-    foldTypeLabel: 'Flush Flat Panel',
-    outerContour: bot.outer,
-    netContour: bot.net,
-    bendLines: bot.bendLines,
-    dimensions: [
-      { id: 'eb-w1', p1: { x: 0, y: 0 }, p2: { x: W1, y: 0 }, label: `W1 ${W1}`, offset: -26 },
-      { id: 'eb-w2', p1: { x: 0, y: F * 2 + L }, p2: { x: W2, y: F * 2 + L }, label: `W2 ${W2}`, offset: 26 },
-      { id: 'eb-l', p1: { x: Math.max(W1, W2) + S.maleMm, y: F }, p2: { x: Math.max(W1, W2) + S.maleMm, y: F + L }, label: `TRUE LEN ${L} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 1,
-  });
-
-  const slantTop = Number(Math.hypot(L, D1 - D2).toFixed(1));
-  const top = buildTrapezoidPanel(0, W1, 0, W2, slantTop, F, S.maleMm, S.maleMm);
-  const topPart = buildPart(item, settings, {
-    partSuffix: 'ecc-top',
-    partName: `Top Sloped Panel (${W1}→${W2})`,
-    foldCount: 0,
-    foldTypeLabel: 'Sloped Panel',
-    outerContour: top.outer,
-    netContour: top.net,
-    bendLines: top.bendLines,
-    dimensions: [
-      { id: 'et-w1', p1: { x: 0, y: 0 }, p2: { x: W1, y: 0 }, label: `W1 ${W1}`, offset: -26 },
-      { id: 'et-l', p1: { x: Math.max(W1, W2) + S.maleMm, y: F }, p2: { x: Math.max(W1, W2) + S.maleMm, y: F + slantTop }, label: `SLANT ${slantTop} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 1,
-  });
-
-  const left = buildTrapezoidPanel(0, D1, 0, D2, L, F, S.femaleMm, S.femaleMm);
-  const leftPart = buildPart(item, settings, {
-    partSuffix: 'ecc-left',
-    partName: `Left Flat Side (${D1}→${D2})`,
-    foldCount: 0,
-    foldTypeLabel: 'Flush Flat Side',
-    outerContour: left.outer,
-    netContour: left.net,
-    bendLines: left.bendLines,
-    dimensions: [
-      { id: 'el-d1', p1: { x: 0, y: 0 }, p2: { x: D1, y: 0 }, label: `D1 ${D1}`, offset: -26 },
-      { id: 'el-l', p1: { x: Math.max(D1, D2) + S.femaleMm, y: F }, p2: { x: Math.max(D1, D2) + S.femaleMm, y: F + L }, label: `TRUE LEN ${L} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 1,
-  });
-
-  const slantRight = Number(Math.hypot(L, W1 - W2).toFixed(1));
-  const right = buildTrapezoidPanel(0, D1, 0, D2, slantRight, F, S.femaleMm, S.femaleMm);
-  const rightPart = buildPart(item, settings, {
-    partSuffix: 'ecc-right',
-    partName: `Right Sloped Side (${D1}→${D2})`,
-    foldCount: 0,
-    foldTypeLabel: 'Sloped Side',
-    outerContour: right.outer,
-    netContour: right.net,
-    bendLines: right.bendLines,
-    dimensions: [
-      { id: 'er-d1', p1: { x: 0, y: 0 }, p2: { x: D1, y: 0 }, label: `D1 ${D1}`, offset: -26 },
-      { id: 'er-l', p1: { x: Math.max(D1, D2) + S.femaleMm, y: F }, p2: { x: Math.max(D1, D2) + S.femaleMm, y: F + slantRight }, label: `SLANT ${slantRight} mm`, offset: 38 },
-    ],
-    quantityPerFitting: 1,
-  });
-
-  return [botPart, topPart, leftPart, rightPart];
+  return unfoldAlignedRectReducer(item, settings, true);
 }
 
 /**
@@ -1686,7 +1812,7 @@ function unfoldRoundElbow(item: DuctItem, settings: FabricationSettings): FlatPa
 }
 
 /**
- * 12. Round Reducer -> Concentric Frustum Sector Arc
+ * 12. Round Reducer -> Centered (Concentric) or Side-Flat (Eccentric) Cone Frustum
  */
 function unfoldRoundReducer(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
   const D1 = Math.max(80, item.width1);
@@ -1699,6 +1825,108 @@ function unfoldRoundReducer(item: DuctItem, settings: FabricationSettings): Flat
 
   if (bigD - smallD < 4) {
     return unfoldRoundStraight({ ...item, width1: D1, depth1: D1 }, settings);
+  }
+
+  // Eccentric Side-Flat Round Cone (triangulated frustum with one flush edge)
+  const isSideFlat = Boolean(item.eccentricAlign && item.eccentricAlign !== 'centered');
+  if (isSideFlat) {
+    const rBig = bigD * 0.5;
+    const rSmall = smallD * 0.5;
+    const ecc = rBig - rSmall; // tangent flush along phi = 0 side
+    const segs = 24;
+
+    const base3D: { x: number; y: number; z: number }[] = [];
+    const top3D: { x: number; y: number; z: number }[] = [];
+    for (let i = 0; i <= segs; i++) {
+      // Split at phi = 0 (flat side) around full circle 0..2pi
+      const phi = (i / segs) * Math.PI * 2;
+      base3D.push({ x: rBig * Math.cos(phi), y: rBig * Math.sin(phi), z: 0 });
+      top3D.push({ x: ecc + rSmall * Math.cos(phi), y: rSmall * Math.sin(phi), z: L });
+    }
+
+    const dist3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+      Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+    const placeTri = (
+      p1: Point2D,
+      p2: Point2D,
+      d1: number,
+      d2: number,
+      leftSide: boolean
+    ): Point2D => {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const base = Math.max(0.001, Math.hypot(dx, dy));
+      const a = (d1 * d1 - d2 * d2 + base * base) / (2 * base);
+      const h = Math.sqrt(Math.max(0, d1 * d1 - a * a));
+      const ux = dx / base;
+      const uy = dy / base;
+      const sign = leftSide ? 1 : -1;
+      return {
+        x: p1.x + a * ux - sign * h * uy,
+        y: p1.y + a * uy + sign * h * ux,
+      };
+    };
+
+    const bot2D: Point2D[] = [{ x: 0, y: 0 }];
+    const top2D: Point2D[] = [{ x: 0, y: dist3(base3D[0], top3D[0]) }]; // straight flat edge at phi = 0
+
+    for (let i = 0; i < segs; i++) {
+      const bPrev = bot2D[i];
+      const tPrev = top2D[i];
+      // Step base[i+1] anchored from bPrev (chord) and tPrev (diagonal)
+      const bNext = placeTri(
+        bPrev,
+        tPrev,
+        dist3(base3D[i], base3D[i + 1]),
+        dist3(top3D[i], base3D[i + 1]),
+        false
+      );
+      // Step top[i+1] anchored from tPrev (top chord) and bNext (generatrix)
+      const tNext = placeTri(
+        tPrev,
+        bNext,
+        dist3(top3D[i], top3D[i + 1]),
+        dist3(base3D[i + 1], top3D[i + 1]),
+        false
+      );
+      bot2D.push(bNext);
+      top2D.push(tNext);
+    }
+
+    const pBEnd = bot2D[segs];
+    const pTEnd = top2D[segs];
+    const dxS = pTEnd.x - pBEnd.x;
+    const dyS = pTEnd.y - pBEnd.y;
+    const lenS = Math.max(1, Math.hypot(dxS, dyS));
+    const nxS = dyS / lenS;
+    const nyS = -dxS / lenS;
+
+    const outerContour: Point2D[] = [
+      ...bot2D,
+      { x: pBEnd.x + nxS * lap, y: pBEnd.y + nyS * lap },
+      { x: pTEnd.x + nxS * lap, y: pTEnd.y + nyS * lap },
+      ...[...top2D].reverse(),
+    ];
+
+    return [
+      buildPart(item, settings, {
+        partSuffix: 'rnd-ecc-red',
+        partName: `Side-Flat Eccentric Cone (Ø${D1} → Ø${D2})`,
+        foldCount: 0,
+        foldTypeLabel: 'Eccentric Side-Flat Cone',
+        outerContour,
+        bendLines: [
+          { id: 'rre-seam', p1: pBEnd, p2: pTEnd, kind: 'seam', label: `LAP +${lap}` },
+          { id: 'rre-flat', p1: bot2D[0], p2: top2D[0], kind: 'center', label: `FLAT EDGE L${L}` },
+        ],
+        dimensions: [
+          { id: 'rre-fl', p1: bot2D[0], p2: top2D[0], label: `FLAT SIDE ${L} mm`, offset: -28 },
+          { id: 'rre-c1', p1: bot2D[0], p2: pBEnd, label: `Ø${bigD} ARC (${Math.round(Math.PI * bigD)})`, offset: -36 },
+        ],
+        quantityPerFitting: 1,
+      }),
+    ];
   }
 
   const slant = Math.hypot(L, (bigD - smallD) / 2);
@@ -1714,7 +1942,6 @@ function unfoldRoundReducer(item: DuctItem, settings: FabricationSettings): Flat
     const a = startA + (i / steps) * sweepRad;
     outerContour.push({ x: outerR * Math.cos(a), y: outerR * Math.sin(a) });
   }
-  // Seam lap along endA radial line
   const nxEnd = -Math.sin(endA);
   const nyEnd = Math.cos(endA);
   outerContour.push({
@@ -1733,9 +1960,9 @@ function unfoldRoundReducer(item: DuctItem, settings: FabricationSettings): Flat
   return [
     buildPart(item, settings, {
       partSuffix: 'rnd-red',
-      partName: `Round Cone Frustum (Ø${D1} → Ø${D2})`,
+      partName: `Centered Cone Frustum (Ø${D1} → Ø${D2})`,
       foldCount: 0,
-      foldTypeLabel: `Rolled Cone (${Math.round((sweepRad * 180) / Math.PI)}° Sector)`,
+      foldTypeLabel: `Rolled Concentric Cone (${Math.round((sweepRad * 180) / Math.PI)}° Sector)`,
       outerContour,
       bendLines: [
         {
@@ -2027,12 +2254,994 @@ function unfoldCustomDxf(item: DuctItem, settings: FabricationSettings): FlatPat
 }
 
 /**
+ * Specialized Item Library flat-pattern unfolding with cutouts, holes, blades, plain hood tops, and VAV boxes
+ */
+function unfoldLibraryItem(
+  item: DuctItem,
+  settings: FabricationSettings
+): FlatPatternPart[] | null {
+  const specs = item.custom_specs;
+  const libId = item.lib_id;
+  if (!libId || !specs) return null;
+
+  const S = getLockProfile(settings.seamType, settings);
+  const F = getFlangeAllowanceMm(item.flangeType, settings);
+
+  // 1. Volume Control Damper (ACC-VCD) -> Casing with Axle/Actuator Holes + Blades with Pin Holes + Bracket
+  if (libId === 'lib-acc-vcd' || (specs.blade_action !== undefined && specs.operation !== undefined)) {
+    const isRound = specs.shape === 'Round';
+    const diaOrH = Math.max(80, Number(specs.height_or_dia_mm) || item.depth1 || 300);
+    const W = isRound ? diaOrH : Math.max(80, Number(specs.width_mm) || item.width1 || 500);
+    const D = Math.max(80, Number(specs.depth_mm) || item.lengthOrRadius || 150);
+
+    // Actuator / Manual Quadrant Standoff Mounting Bracket (with shaft & bolt holes)
+    const brW = 100;
+    const brH = 75;
+    const bracketContour = makeNotchedRectContour(brW, brH, 0, 0, 22, 0);
+    const bracketHoles: Point2D[][] = [
+      makeCircleHole(brW * 0.5, 22 + brH * 0.55, 14, 16), // center spindle clearance bore
+      makeCircleHole(22, 11, 7, 12),
+      makeCircleHole(brW - 22, 11, 7, 12),
+      makeCircleHole(24, 22 + brH * 0.28, 6.5, 12),
+      makeCircleHole(brW - 24, 22 + brH * 0.28, 6.5, 12),
+    ];
+    const bracketPart = buildPart(item, settings, {
+      partSuffix: 'vcd-bracket',
+      partName: `${specs.operation === 'Manual Quadrant' ? 'Quadrant' : 'Actuator'} Bracket Plate`,
+      foldCount: 1,
+      foldTypeLabel: 'Folded Standoff Bracket + Bolt Holes',
+      outerContour: bracketContour.outer,
+      netContour: bracketContour.net,
+      innerHoles: bracketHoles,
+      bendLines: [
+        { id: 'vcd-brk-b', p1: { x: 0, y: 22 }, p2: { x: brW, y: 22 }, kind: 'bend', label: '90° FOOT', angleDeg: 90 },
+      ],
+      dimensions: [
+        { id: 'vcd-brk-w', p1: { x: 0, y: 22 + brH }, p2: { x: brW, y: 22 + brH }, label: `${brW}×${brH + 22} (5 Holes)`, offset: 30 },
+      ],
+      quantityPerFitting: 1,
+    });
+
+    if (isRound) {
+      const circ = Math.round(Math.PI * diaOrH);
+      const lap = Math.max(15, S.maleMm + 6);
+      const { outer, net } = makeNotchedRectContour(circ, D, 0, lap, F, F);
+      const sleeveHoles: Point2D[][] = [
+        // Two opposite 12mm spindle bearing bores
+        makeCircleHole(circ * 0.25, F + D * 0.5, 12, 16),
+        makeCircleHole(circ * 0.75, F + D * 0.5, 12, 16),
+        // Two 7mm bracket mounting screw holes flanking the first spindle
+        makeCircleHole(circ * 0.25 - 28, F + D * 0.5 - 16, 7, 12),
+        makeCircleHole(circ * 0.25 - 28, F + D * 0.5 + 16, 7, 12),
+      ];
+      const casingPart = buildPart(item, settings, {
+        partSuffix: 'vcd-sleeve',
+        partName: `VCD Round Casing (Ø${diaOrH} · Axle & Bracket Holes)`,
+        foldCount: 0,
+        foldTypeLabel: 'Rolled Barrel + 4 Shaft/Bracket Holes',
+        outerContour: outer,
+        netContour: net,
+        innerHoles: sleeveHoles,
+        bendLines: [
+          { id: 'vcd-lap', p1: { x: circ, y: F }, p2: { x: circ, y: F + D }, kind: 'seam', label: `LAP +${lap}` },
+        ],
+        dimensions: [
+          { id: 'vcd-w', p1: { x: 0, y: F + D + F }, p2: { x: circ + lap, y: F + D + F }, label: `πØ${diaOrH} = ${circ} mm`, offset: 32 },
+          { id: 'vcd-d', p1: { x: circ + lap, y: 0 }, p2: { x: circ + lap, y: F + D + F }, label: `D ${D} mm`, offset: 36 },
+        ],
+        quantityPerFitting: 1,
+      });
+
+      const bladeDia = Math.max(60, diaOrH - 4);
+      const bladeR = bladeDia * 0.5;
+      const discOuter: Point2D[] = [];
+      for (let i = 0; i < 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        discOuter.push({ x: bladeR * Math.cos(a), y: bladeR * Math.sin(a) });
+      }
+      const discPart = buildPart(item, settings, {
+        partSuffix: 'vcd-blade-disc',
+        partName: `Round Damper Blade Disc (Ø${bladeDia})`,
+        foldCount: 0,
+        foldTypeLabel: 'Laser-Cut Blade + 4 Shaft Clip Holes',
+        outerContour: discOuter,
+        innerHoles: [
+          makeCircleHole(-bladeR * 0.55, 0, 6.5, 12),
+          makeCircleHole(-bladeR * 0.2, 0, 6.5, 12),
+          makeCircleHole(bladeR * 0.2, 0, 6.5, 12),
+          makeCircleHole(bladeR * 0.55, 0, 6.5, 12),
+        ],
+        bendLines: [
+          { id: 'vcd-bd-cl', p1: { x: -bladeR, y: 0 }, p2: { x: bladeR, y: 0 }, kind: 'center', label: 'SHAFT AXIS' },
+        ],
+        dimensions: [
+          { id: 'vcd-bd-d', p1: { x: -bladeR, y: 0 }, p2: { x: bladeR, y: 0 }, label: `BLADE Ø${bladeDia} mm`, offset: bladeR + 24 },
+        ],
+        quantityPerFitting: 1,
+      });
+
+      return [casingPart, discPart, bracketPart];
+    }
+
+    // Rectangular VCD
+    const bladeCount = Math.max(1, Math.round(diaOrH / 125));
+    const bladePitch = diaOrH / bladeCount;
+    const perim = 2 * (W + diaOrH);
+    const { outer, net } = makeNotchedRectContour(perim, D, S.maleMm, S.femaleMm, F, F);
+    const bx1 = S.maleMm + W; // Right wall start (D)
+    const bx2 = bx1 + diaOrH;
+    const bx3 = bx2 + W; // Left wall start (D)
+
+    const casingHoles: Point2D[][] = [];
+    for (let b = 0; b < bladeCount; b++) {
+      const bladeOffset = (b + 0.5) * bladePitch;
+      // Right side wall axle hole
+      casingHoles.push(makeCircleHole(bx1 + bladeOffset, F + D * 0.5, 12, 14));
+      // Left side wall opposing axle hole
+      casingHoles.push(makeCircleHole(bx3 + (diaOrH - bladeOffset), F + D * 0.5, 12, 14));
+    }
+    // Actuator / quadrant bracket mounting holes centered on drive wall
+    casingHoles.push(makeCircleHole(bx1 + diaOrH * 0.5 - 24, F + D * 0.5 - 18, 7, 12));
+    casingHoles.push(makeCircleHole(bx1 + diaOrH * 0.5 + 24, F + D * 0.5 - 18, 7, 12));
+
+    const framePart = buildPart(item, settings, {
+      partSuffix: 'vcd-frame',
+      partName: `VCD Frame Wrapper (${W}×${diaOrH} · ${bladeCount}×2 Axle Holes)`,
+      foldCount: 3,
+      foldTypeLabel: `4-Sided Sleeve + ${casingHoles.length} Holes`,
+      outerContour: outer,
+      netContour: net,
+      innerHoles: casingHoles,
+      bendLines: [
+        { id: 'vcd-b1', p1: { x: bx1, y: F }, p2: { x: bx1, y: F + D }, kind: 'bend', angleDeg: 90 },
+        { id: 'vcd-b2', p1: { x: bx2, y: F }, p2: { x: bx2, y: F + D }, kind: 'bend', angleDeg: 90 },
+        { id: 'vcd-b3', p1: { x: bx3, y: F }, p2: { x: bx3, y: F + D }, kind: 'bend', angleDeg: 90 },
+      ],
+      dimensions: [
+        { id: 'vcd-pw', p1: { x: 0, y: F + D + F }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + D + F }, label: `2(W+H) = ${perim} mm`, offset: 36 },
+        { id: 'vcd-pd', p1: { x: S.maleMm + perim + S.femaleMm, y: 0 }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + D + F }, label: `DEPTH ${D} mm`, offset: 36 },
+      ],
+      quantityPerFitting: 1,
+    });
+
+    // Individual Damper Blades with Spindle + Linkage Pin Holes
+    const bladeLen = Math.max(60, W - 6);
+    const bladeBlankH = Math.round(bladePitch + 24);
+    const bladeGeo = makeNotchedRectContour(bladeLen, bladeBlankH, 0, 0, 0, 0);
+    const bladeHoles: Point2D[][] = [
+      // Left & Right spindle bore / end-pin mounting holes
+      makeCircleHole(20, bladeBlankH * 0.5, 10, 14),
+      makeCircleHole(bladeLen - 20, bladeBlankH * 0.5, 10, 14),
+      // Drive linkage pin & center stiffener rivet holes
+      makeCircleHole(bladeLen * 0.25, bladeBlankH * 0.5, 6, 12),
+      makeCircleHole(bladeLen * 0.5, bladeBlankH * 0.5, 6, 12),
+      makeCircleHole(bladeLen * 0.75, bladeBlankH * 0.5, 6, 12),
+    ];
+    const bladePart = buildPart(item, settings, {
+      partSuffix: 'vcd-blade',
+      partName: `Damper Blade (${bladeLen}×${bladeBlankH} · Axle & Pin Holes)`,
+      foldCount: 2,
+      foldTypeLabel: `${specs.blade_action ?? 'Opposed'} Airfoil Blade + 5 Holes`,
+      outerContour: bladeGeo.outer,
+      netContour: bladeGeo.net,
+      innerHoles: bladeHoles,
+      bendLines: [
+        { id: 'bl-v1', p1: { x: 0, y: bladeBlankH * 0.28 }, p2: { x: bladeLen, y: bladeBlankH * 0.28 }, kind: 'bend', label: '30° LIP', angleDeg: 30 },
+        { id: 'bl-v2', p1: { x: 0, y: bladeBlankH * 0.72 }, p2: { x: bladeLen, y: bladeBlankH * 0.72 }, kind: 'bend', label: '30° LIP', angleDeg: 30 },
+        { id: 'bl-cl', p1: { x: 0, y: bladeBlankH * 0.5 }, p2: { x: bladeLen, y: bladeBlankH * 0.5 }, kind: 'center', label: 'AXLE LINE' },
+      ],
+      dimensions: [
+        { id: 'bl-w', p1: { x: 0, y: bladeBlankH }, p2: { x: bladeLen, y: bladeBlankH }, label: `BLADE W ${bladeLen} mm`, offset: 30 },
+        { id: 'bl-h', p1: { x: bladeLen, y: 0 }, p2: { x: bladeLen, y: bladeBlankH }, label: `${bladeBlankH} mm`, offset: 30 },
+      ],
+      quantityPerFitting: bladeCount,
+    });
+
+    // Blade Linkage Drive Bar
+    const barH = Math.max(80, Math.round(diaOrH - 30));
+    const barW = 24;
+    const barGeo = makeNotchedRectContour(barW, barH, 0, 0, 0, 0);
+    const barHoles: Point2D[][] = [];
+    for (let b = 0; b < bladeCount; b++) {
+      barHoles.push(
+        makeCircleHole(
+          barW * 0.5,
+          Math.max(12, Math.min(barH - 12, ((b + 0.5) / bladeCount) * barH)),
+          6.5,
+          12
+        )
+      );
+    }
+    const linkagePart = buildPart(item, settings, {
+      partSuffix: 'vcd-linkage',
+      partName: `Blade Drive Linkage Bar (${barW}×${barH})`,
+      foldCount: 0,
+      foldTypeLabel: `Linkage Strip + ${bladeCount} Pin Holes`,
+      outerContour: barGeo.outer,
+      netContour: barGeo.net,
+      innerHoles: barHoles,
+      bendLines: [],
+      dimensions: [
+        { id: 'lnk-h', p1: { x: barW, y: 0 }, p2: { x: barW, y: barH }, label: `LINK ${barH} mm`, offset: 26 },
+      ],
+      quantityPerFitting: 1,
+    });
+
+    return [framePart, bladePart, linkagePart, bracketPart];
+  }
+
+  // 2. Kitchen Hood - Island & Wall Mounted (PLAIN TOP WITHOUT OPENING + Centered or Side Flat)
+  if (
+    libId === 'lib-hood-isl' ||
+    libId === 'lib-hood-wall' ||
+    specs.baffle_filter_qty !== undefined
+  ) {
+    const isIsland = libId === 'lib-hood-isl' || specs.height_mm !== undefined;
+    const L = Math.max(400, Number(specs.length_mm) || item.width1 || 2000);
+    const W = Math.max(400, Number(specs.width_mm) || item.depth1 || 1100);
+    const frontH = Math.max(200, Number(isIsland ? specs.height_mm : specs.front_height_mm) || 450);
+    const rearH = Math.max(200, Number(isIsland ? specs.height_mm : specs.rear_height_mm) || 600);
+    const spigotSize = String(specs.exhaust_spigot_size ?? '500×350');
+    const spigotNums = spigotSize.replace(/[Øø]/g, '').match(/\d+(\.\d+)?/g);
+    const spW = spigotNums && spigotNums[0] ? Math.max(150, Number(spigotNums[0])) : 500;
+    const spD = spigotNums && spigotNums[1] ? Math.max(150, Number(spigotNums[1])) : 350;
+
+    const hoodAlign = String(specs.hood_alignment ?? 'Centered');
+    const isLeftFlat = hoodAlign === 'Left Side Flat' || hoodAlign === 'Side Flat (Left)';
+    const isRightFlat = hoodAlign === 'Right Side Flat' || hoodAlign === 'Side Flat (Right)';
+    const isFrontFlat = isIsland && hoodAlign === 'Side Flat (Front)';
+    const isRearFlat = isIsland && hoodAlign === 'Side Flat (Rear)';
+
+    // Canopy crown proportions (plain solid top deck, no cutout opening!)
+    const crownL = Math.min(L, Math.max(Math.round(L * 0.65), spW + 160));
+    const crownW = Math.min(W, Math.max(Math.round(W * 0.55), spD + 140));
+    const b1L = isLeftFlat ? 0 : isRightFlat ? L - crownL : (L - crownL) / 2;
+    const b1R = b1L + crownL;
+    const b1FrontOffset = isIsland
+      ? isFrontFlat
+        ? 0
+        : isRearFlat
+          ? W - crownW
+          : (W - crownW) / 2
+      : W - crownW; // Wall hood rear is always flat against the wall
+    const b1RearOffset = W - (b1FrontOffset + crownW);
+
+    const hem = 35;
+    const lap = 25;
+    const parts: FlatPatternPart[] = [];
+
+    // 2A. PLAIN TOP CANOPY DECK (NO CUTOUT OPENING -> cut during site installation)
+    const topDeck = makeNotchedRectContour(crownL, crownW, lap, lap, lap, lap);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'hood-top-plain',
+        partName: `Hood Top Deck — PLAIN NO OPENING (${crownL}×${crownW})`,
+        foldCount: 0,
+        foldTypeLabel: `Plain Top (Field-Cut Spigot ${spW}×${spD})`,
+        outerContour: topDeck.outer,
+        netContour: topDeck.net,
+        // Intentionally NO innerHoles: top of hood stays completely plain for site installation cutout!
+        bendLines: [
+          { id: 'ht-s1', p1: { x: lap, y: lap }, p2: { x: lap + crownL, y: lap }, kind: 'seam', label: `SEAM +${lap}` },
+          { id: 'ht-s2', p1: { x: lap, y: lap + crownW }, p2: { x: lap + crownL, y: lap + crownW }, kind: 'seam' },
+        ],
+        dimensions: [
+          { id: 'ht-l', p1: { x: lap, y: lap + crownW }, p2: { x: lap + crownL, y: lap + crownW }, label: `TOP DECK ${crownL}×${crownW} (PLAIN)`, offset: 38 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+
+    // 2B. Front Apron & Rear Apron (or Wall Back Panel)
+    const frontSlant = Math.round(Math.hypot(frontH, b1FrontOffset));
+    const frontApron = buildTrapezoidPanel(0, L, b1L, b1R, frontSlant, hem, lap, lap);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'hood-front',
+        partName: `Hood Front Apron (${L}→${crownL} · ${hoodAlign})`,
+        foldCount: 2,
+        foldTypeLabel: isFrontFlat ? 'Vertical Front Apron' : 'Sloped Front Canopy Apron',
+        outerContour: frontApron.outer,
+        netContour: frontApron.net,
+        bendLines: frontApron.bendLines,
+        dimensions: [
+          { id: 'hf-w', p1: { x: 0, y: 0 }, p2: { x: L, y: 0 }, label: `BASE L ${L} mm`, offset: -28 },
+          { id: 'hf-s', p1: { x: L + lap, y: hem }, p2: { x: L + lap, y: hem + frontSlant }, label: `SLOPE ${frontSlant}`, offset: 36 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+
+    if (isIsland) {
+      const rearSlant = Math.round(Math.hypot(rearH, b1RearOffset));
+      const rearApron = buildTrapezoidPanel(0, L, b1L, b1R, rearSlant, hem, lap, lap);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'hood-rear',
+          partName: `Island Hood Rear Apron (${L}→${crownL})`,
+          foldCount: 2,
+          foldTypeLabel: isRearFlat ? 'Vertical Rear Apron' : 'Sloped Rear Apron',
+          outerContour: rearApron.outer,
+          netContour: rearApron.net,
+          bendLines: rearApron.bendLines,
+          dimensions: [
+            { id: 'hr-w', p1: { x: 0, y: 0 }, p2: { x: L, y: 0 }, label: `REAR L ${L} mm`, offset: -28 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    } else {
+      const wallBack = buildTrapezoidPanel(0, L, b1L, b1R, rearH, hem, lap, lap);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'hood-backwall',
+          partName: `Wall Hood Flush Back Sheet (${L}×${rearH})`,
+          foldCount: 1,
+          foldTypeLabel: 'Flush Wall Back Panel',
+          outerContour: wallBack.outer,
+          netContour: wallBack.net,
+          bendLines: wallBack.bendLines,
+          dimensions: [
+            { id: 'hw-w', p1: { x: 0, y: 0 }, p2: { x: L, y: 0 }, label: `WALL BACK ${L}×${rearH}`, offset: -28 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    // 2C. Left & Right Side Cheek Panels (asymmetric when Side Flat!)
+    const leftSlant = Math.round(Math.hypot(Math.max(frontH, rearH), b1L));
+    const rightSlant = Math.round(Math.hypot(Math.max(frontH, rearH), L - b1R));
+    const sameSides = Math.abs(leftSlant - rightSlant) < 2 && Math.abs(b1L - (L - b1R)) < 2;
+    const leftCheek = buildTrapezoidPanel(0, W, b1FrontOffset, b1FrontOffset + crownW, leftSlant, hem, lap, lap);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'hood-side-l',
+        partName: sameSides
+          ? `Hood Side End Panels (${W}→${crownW})`
+          : isLeftFlat
+            ? `Hood Left Flat Side Panel (${W}→${crownW})`
+            : `Hood Left Tapered Side (${W}→${crownW})`,
+        foldCount: 2,
+        foldTypeLabel: isLeftFlat ? 'Flush Left Flat End' : 'Tapered Side End',
+        outerContour: leftCheek.outer,
+        netContour: leftCheek.net,
+        bendLines: leftCheek.bendLines,
+        dimensions: [
+          { id: 'hsl-w', p1: { x: 0, y: 0 }, p2: { x: W, y: 0 }, label: `W ${W} mm`, offset: -28 },
+        ],
+        quantityPerFitting: sameSides ? 2 : 1,
+      })
+    );
+    if (!sameSides) {
+      const rightCheek = buildTrapezoidPanel(0, W, b1FrontOffset, b1FrontOffset + crownW, rightSlant, hem, lap, lap);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'hood-side-r',
+          partName: isRightFlat
+            ? `Hood Right Flat Side Panel (${W}→${crownW})`
+            : `Hood Right Tapered Side (${W}→${crownW})`,
+          foldCount: 2,
+          foldTypeLabel: isRightFlat ? 'Flush Right Flat End' : 'Tapered Side End',
+          outerContour: rightCheek.outer,
+          netContour: rightCheek.net,
+          bendLines: rightCheek.bendLines,
+          dimensions: [
+            { id: 'hsr-w', p1: { x: 0, y: 0 }, p2: { x: W, y: 0 }, label: `W ${W} mm`, offset: -28 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    // 2D. Internal Grease Trough Channel (with Ø22mm drain plug hole) & Baffle Filter Channel
+    const troughNetW = Math.max(300, L - 20);
+    const troughBlank = makeNotchedRectContour(troughNetW, 130, 15, 15, 0, 0);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'hood-grease-trough',
+        partName: `Grease Trough & Baffle Channel (${troughNetW} mm + Drain Hole)`,
+        foldCount: 3,
+        foldTypeLabel: '3-Fold Trough + Ø22 Drain Hole',
+        outerContour: troughBlank.outer,
+        netContour: troughBlank.net,
+        innerHoles: [makeCircleHole(troughNetW - 45, 65, 22, 18)],
+        bendLines: [
+          { id: 'hgt-1', p1: { x: 15, y: 35 }, p2: { x: 15 + troughNetW, y: 35 }, kind: 'bend', angleDeg: 90 },
+          { id: 'hgt-2', p1: { x: 15, y: 95 }, p2: { x: 15 + troughNetW, y: 95 }, kind: 'bend', angleDeg: 90 },
+        ],
+        dimensions: [
+          { id: 'hgt-l', p1: { x: 0, y: 130 }, p2: { x: troughNetW + 30, y: 130 }, label: `TROUGH ${troughNetW} mm`, offset: 30 },
+        ],
+        quantityPerFitting: isIsland ? 2 : 1,
+      })
+    );
+
+    // 2E. Loose Field-Cut Exhaust Spigot Collar (shipped loose to mount on plain top at site)
+    const spigotPerim = 2 * (spW + spD);
+    const spigotCollar = makeNotchedRectContour(spigotPerim, 110, S.maleMm, S.femaleMm, 25, F);
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'hood-spigot-loose',
+        partName: `Loose Site-Cut Exhaust Spigot Collar (${spW}×${spD})`,
+        foldCount: 3,
+        foldTypeLabel: 'Loose Collar for Plain Top Cut-In',
+        outerContour: spigotCollar.outer,
+        netContour: spigotCollar.net,
+        bendLines: [
+          { id: 'hs-b1', p1: { x: S.maleMm + spW, y: 25 }, p2: { x: S.maleMm + spW, y: 135 }, kind: 'bend', angleDeg: 90 },
+          { id: 'hs-b2', p1: { x: S.maleMm + spW + spD, y: 25 }, p2: { x: S.maleMm + spW + spD, y: 135 }, kind: 'bend', angleDeg: 90 },
+          { id: 'hs-b3', p1: { x: S.maleMm + spW * 2 + spD, y: 25 }, p2: { x: S.maleMm + spW * 2 + spD, y: 135 }, kind: 'bend', angleDeg: 90 },
+        ],
+        dimensions: [
+          { id: 'hs-w', p1: { x: 0, y: 135 + F }, p2: { x: S.maleMm + spigotPerim + S.femaleMm, y: 135 + F }, label: `LOOSE SPIGOT ${spW}×${spD}`, offset: 32 },
+        ],
+        quantityPerFitting: 1,
+      })
+    );
+
+    if (specs.makeup_air_plenum) {
+      const muaH = 380;
+      const muaPlenum = makeNotchedRectContour(L, muaH, lap, lap, 25, 25);
+      const slotCount = Math.max(2, Math.floor((L - 120) / 260));
+      const slotW = 180;
+      const slotStep = (L - 80) / slotCount;
+      const muaSlots: Point2D[][] = [];
+      for (let i = 0; i < slotCount; i++) {
+        muaSlots.push(makeRectHole(lap + 40 + i * slotStep + (slotStep - slotW) * 0.5, 110, slotW, 40));
+      }
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'hood-mua',
+          partName: `Make-Up Air Plenum Wrapper (${L} mm · ${slotCount} Slot Cutouts)`,
+          foldCount: 3,
+          foldTypeLabel: `MUA Plenum + ${slotCount} Discharge Slots`,
+          outerContour: muaPlenum.outer,
+          netContour: muaPlenum.net,
+          innerHoles: muaSlots,
+          bendLines: [
+            { id: 'mua-b1', p1: { x: lap, y: 25 + 180 }, p2: { x: lap + L, y: 25 + 180 }, kind: 'bend', angleDeg: 90 },
+          ],
+          dimensions: [
+            { id: 'hm-l', p1: { x: 0, y: 0 }, p2: { x: L + lap * 2, y: 0 }, label: `MUA ${L} mm`, offset: -28 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    return parts;
+  }
+
+  // 3. Filter Box (BOX-FLT) -> Casing with Service Door Cutout & Latch Holes + Access Door + Filter Holding Rails
+  if (libId === 'lib-box-flt' || specs.stages !== undefined) {
+    const W = Math.max(150, item.width1 || 600);
+    const D = Math.max(150, item.depth1 || 400);
+    const L = Math.max(200, Number(specs.box_length_mm) || item.lengthOrRadius || 600);
+    const boxW = Math.max(W + 60, 220);
+    const boxD = Math.max(D + 60, 220);
+    const accessSide = String(specs.access_side ?? 'Right');
+
+    const topBot = makeNotchedRectContour(boxW, L, S.maleMm, S.femaleMm, F, F);
+    const bottomDoorCutW = Math.max(120, boxW - 100);
+    const sideDoorCutW = Math.max(120, boxD - 80);
+    const doorCutLen = Math.max(120, L - 110);
+
+    const sideWallPlain = makeNotchedRectContour(boxD, L, S.maleMm, S.femaleMm, F, F);
+    const accessCutoutHole =
+      accessSide === 'Bottom'
+        ? makeRectHole(S.maleMm + (boxW - bottomDoorCutW) * 0.5, F + (L - doorCutLen) * 0.5, bottomDoorCutW, doorCutLen)
+        : makeRectHole(S.maleMm + (boxD - sideDoorCutW) * 0.5, F + (L - doorCutLen) * 0.5, sideDoorCutW, doorCutLen);
+
+    const doorPanelSpan = accessSide === 'Bottom' ? boxW - 20 : boxD - 20;
+    const doorCoverLen = Math.max(140, L - 50);
+    const doorBlank = makeNotchedRectContour(doorPanelSpan, doorCoverLen, 22, 22, 22, 22);
+    const doorLatchHoles: Point2D[][] = [
+      makeCircleHole(22 + 22, 22 + 22, 8, 12),
+      makeCircleHole(22 + doorPanelSpan - 22, 22 + 22, 8, 12),
+      makeCircleHole(22 + 22, 22 + doorCoverLen - 22, 8, 12),
+      makeCircleHole(22 + doorPanelSpan - 22, 22 + doorCoverLen - 22, 8, 12),
+    ];
+
+    // Internal Filter Holding C-Channel Rails (with mounting rivet holes)
+    const railLen = accessSide === 'Bottom' ? boxD - 10 : boxW - 10;
+    const railBlank = makeNotchedRectContour(railLen, 85, 0, 0, 0, 0);
+    const railHoles: Point2D[][] = [
+      makeCircleHole(25, 42.5, 6, 10),
+      makeCircleHole(railLen * 0.5, 42.5, 6, 10),
+      makeCircleHole(railLen - 25, 42.5, 6, 10),
+    ];
+
+    const parts: FlatPatternPart[] = [
+      buildPart(item, settings, {
+        partSuffix: 'fbox-tb',
+        partName:
+          accessSide === 'Bottom'
+            ? `Filter Box Top & Access Bottom (${boxW}×${L})`
+            : `Filter Box Top/Bottom (${boxW}×${L})`,
+        foldCount: 2,
+        foldTypeLabel: accessSide === 'Bottom' ? 'Housing + Bottom Door Cutout' : 'Housing Panel',
+        outerContour: topBot.outer,
+        netContour: topBot.net,
+        innerHoles: accessSide === 'Bottom' ? [accessCutoutHole] : undefined,
+        bendLines: [],
+        dimensions: [{ id: 'fb-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxW + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxW}×${L} mm`, offset: 36 }],
+        quantityPerFitting: accessSide === 'Bottom' ? 1 : 2,
+      }),
+    ];
+
+    if (accessSide === 'Bottom') {
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'fbox-top-plain',
+          partName: `Filter Box Top Plain Panel (${boxW}×${L})`,
+          foldCount: 0,
+          foldTypeLabel: 'Plain Top Panel',
+          outerContour: topBot.outer,
+          netContour: topBot.net,
+          bendLines: [],
+          dimensions: [{ id: 'fbt-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxW + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxW}×${L} mm`, offset: 36 }],
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'fbox-sides',
+          partName: `Filter Box Side Walls (${boxD}×${L})`,
+          foldCount: 0,
+          foldTypeLabel: 'Side Housing',
+          outerContour: sideWallPlain.outer,
+          netContour: sideWallPlain.net,
+          bendLines: [],
+          dimensions: [{ id: 'fs-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} mm`, offset: 36 }],
+          quantityPerFitting: 2,
+        })
+      );
+    } else {
+      const accessWallHoles: Point2D[][] = [
+        accessCutoutHole,
+        makeCircleHole(S.maleMm + 18, F + 28, 7, 12),
+        makeCircleHole(S.maleMm + boxD - 18, F + 28, 7, 12),
+        makeCircleHole(S.maleMm + 18, F + L - 28, 7, 12),
+        makeCircleHole(S.maleMm + boxD - 18, F + L - 28, 7, 12),
+      ];
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'fbox-access-wall',
+          partName: `Access Side Wall (${accessSide} · Door Cutout + Latch Holes)`,
+          foldCount: 0,
+          foldTypeLabel: 'Cutout Wall + 4 Latch Holes',
+          outerContour: sideWallPlain.outer,
+          netContour: sideWallPlain.net,
+          innerHoles: accessWallHoles,
+          bendLines: [],
+          dimensions: [{ id: 'faw-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} (CUTOUT)`, offset: 36 }],
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'fbox-back-wall',
+          partName: `Opposite Side Wall (${boxD}×${L})`,
+          foldCount: 0,
+          foldTypeLabel: 'Solid Side Wall',
+          outerContour: sideWallPlain.outer,
+          netContour: sideWallPlain.net,
+          bendLines: [],
+          dimensions: [{ id: 'fbw-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} mm`, offset: 36 }],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    parts.push(
+      buildPart(item, settings, {
+        partSuffix: 'fbox-door',
+        partName: `Service Access Door (${accessSide} · Cam-Latch Holes)`,
+        foldCount: 4,
+        foldTypeLabel: '4-Fold Cover Door + 4 Latch Holes',
+        outerContour: doorBlank.outer,
+        netContour: doorBlank.net,
+        innerHoles: doorLatchHoles,
+        bendLines: [
+          { id: 'fbd-1', p1: { x: 22, y: 22 }, p2: { x: 22 + doorPanelSpan, y: 22 }, kind: 'bend', angleDeg: 90 },
+          { id: 'fbd-2', p1: { x: 22, y: 22 + doorCoverLen }, p2: { x: 22 + doorPanelSpan, y: 22 + doorCoverLen }, kind: 'bend', angleDeg: 90 },
+        ],
+        dimensions: [{ id: 'fd-w', p1: { x: 0, y: doorCoverLen + 44 }, p2: { x: doorPanelSpan + 44, y: doorCoverLen + 44 }, label: `DOOR ${doorPanelSpan}×${doorCoverLen}`, offset: 32 }],
+        quantityPerFitting: 1,
+      }),
+      buildPart(item, settings, {
+        partSuffix: 'fbox-rails',
+        partName: `Filter Holding C-Channel Rails (${specs.stages ?? 'Pre-Filter'})`,
+        foldCount: 2,
+        foldTypeLabel: 'U-Channel Track + 3 Rivet Holes',
+        outerContour: railBlank.outer,
+        netContour: railBlank.net,
+        innerHoles: railHoles,
+        bendLines: [
+          { id: 'fbr-1', p1: { x: 0, y: 25 }, p2: { x: railLen, y: 25 }, kind: 'bend', angleDeg: 90 },
+          { id: 'fbr-2', p1: { x: 0, y: 60 }, p2: { x: railLen, y: 60 }, kind: 'bend', angleDeg: 90 },
+        ],
+        dimensions: [{ id: 'fbr-w', p1: { x: 0, y: 85 }, p2: { x: railLen, y: 85 }, label: `RAIL ${railLen} mm`, offset: 28 }],
+        quantityPerFitting: specs.stages === 'Pre-Filter Only' ? 2 : 4,
+      })
+    );
+
+    return parts;
+  }
+
+  // 4. VAV Box Assembly (UNIT-VAV) -> Complete Box Casing, Inlet Spigot Plate Cutout, Spigot, Damper Disc, DDC Box & Discharge Plenum
+  if (libId === 'lib-unit-vav' || specs.vav_type !== undefined) {
+    const dia = Math.max(100, Number(specs.inlet_dia_mm) || 250);
+    const lining = Number(specs.acoustic_lining_mm) || 0;
+    const isFreeIssue = specs.unit_supply === 'Client Free-Issue';
+    const isMultiSpigot = specs.discharge_config === 'Multi-Spigot Plenum';
+    const hasReheat =
+      specs.vav_type === 'Electric Reheat' || specs.vav_type === 'Hot Water Reheat';
+
+    const boxW = Math.max(200, Number(specs.box_width_mm) || Math.round((dia + lining * 2) * 1.25));
+    const boxH = Math.max(180, Number(specs.box_height_mm) || Math.round(dia + lining * 2));
+    const boxL = Math.max(350, Number(specs.box_length_mm) || (hasReheat ? 950 : 750));
+
+    const parts: FlatPatternPart[] = [];
+
+    if (!isFreeIssue) {
+      // 4A. 4-Wall Rectangular VAV Box Casing Wrapper with DDC & Sensor Access Holes
+      const perim = 2 * (boxW + boxH);
+      const { outer: casOut, net: casNet } = makeNotchedRectContour(perim, boxL, S.maleMm, S.femaleMm, F, F);
+      const bx1 = S.maleMm + boxW;
+      const bx2 = bx1 + boxH;
+      const bx3 = bx2 + boxW;
+      const casingHoles: Point2D[][] = [
+        // DDC Wiring pass-through + sensor tap holes on side wall
+        makeCircleHole(bx1 + boxH * 0.5, F + boxL * 0.25, 22, 16),
+        makeCircleHole(bx1 + boxH * 0.35, F + boxL * 0.14, 10, 12),
+        makeCircleHole(bx1 + boxH * 0.65, F + boxL * 0.14, 10, 12),
+        // Controller box mounting screw holes
+        makeCircleHole(bx1 + boxH * 0.5 - 55, F + boxL * 0.25 - 45, 6, 10),
+        makeCircleHole(bx1 + boxH * 0.5 + 55, F + boxL * 0.25 + 45, 6, 10),
+      ];
+      if (hasReheat) {
+        // Reheat element / coil header access cutout on opposite side wall
+        casingHoles.push(
+          makeRectHole(bx3 + 25, F + boxL * 0.58, Math.max(60, boxH - 50), Math.round(boxL * 0.28))
+        );
+      }
+
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-casing',
+          partName: `VAV Box Casing Wrap (${boxW}×${boxH}×${boxL})`,
+          foldCount: 3,
+          foldTypeLabel: `4-Wall Box Casing + ${casingHoles.length} Cutouts/Holes`,
+          outerContour: casOut,
+          netContour: casNet,
+          innerHoles: casingHoles,
+          bendLines: [
+            { id: 'vav-b1', p1: { x: bx1, y: F }, p2: { x: bx1, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-b2', p1: { x: bx2, y: F }, p2: { x: bx2, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-b3', p1: { x: bx3, y: F }, p2: { x: bx3, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
+          ],
+          dimensions: [
+            { id: 'vav-w', p1: { x: 0, y: F + boxL + F }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + boxL + F }, label: `BOX PERIM ${perim} mm`, offset: 36 },
+            { id: 'vav-l', p1: { x: S.maleMm + perim + S.femaleMm, y: 0 }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + boxL + F }, label: `BOX LEN ${boxL}`, offset: 36 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+
+      // 4B. VAV Inlet End Plate with True Circular Spigot Cutout Øinlet
+      const inPlate = makeNotchedRectContour(boxW, boxH, 20, 20, 20, 20);
+      const inletHoleDia = Math.min(Math.min(boxW, boxH) - 16, dia);
+      const inPlateHoles: Point2D[][] = [
+        makeCircleHole(20 + boxW * 0.5, 20 + boxH * 0.5, inletHoleDia, 28),
+        makeCircleHole(20 + 18, 20 + 18, 6.5, 10),
+        makeCircleHole(20 + boxW - 18, 20 + 18, 6.5, 10),
+        makeCircleHole(20 + 18, 20 + boxH - 18, 6.5, 10),
+        makeCircleHole(20 + boxW - 18, 20 + boxH - 18, 6.5, 10),
+      ];
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-inlet-plate',
+          partName: `VAV Inlet Plate (${boxW}×${boxH} · Ø${dia} Cutout)`,
+          foldCount: 4,
+          foldTypeLabel: `End Plate + Ø${inletHoleDia} Spigot Cutout`,
+          outerContour: inPlate.outer,
+          netContour: inPlate.net,
+          innerHoles: inPlateHoles,
+          bendLines: [
+            { id: 'vip-1', p1: { x: 20, y: 20 }, p2: { x: 20 + boxW, y: 20 }, kind: 'bend', angleDeg: 90 },
+            { id: 'vip-2', p1: { x: 20, y: 20 + boxH }, p2: { x: 20 + boxW, y: 20 + boxH }, kind: 'bend', angleDeg: 90 },
+          ],
+          dimensions: [
+            { id: 'vip-w', p1: { x: 0, y: 40 + boxH }, p2: { x: 40 + boxW, y: 40 + boxH }, label: `${boxW}×${boxH} (Ø${inletHoleDia} HOLE)`, offset: 32 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+
+      // 4C. Round Inlet Spigot Collar with 2 Opposing Axle Holes + Flow Sensor Probe Holes
+      const spCirc = Math.round(Math.PI * dia);
+      const spLen = 115;
+      const spLap = 18;
+      const spGeo = makeNotchedRectContour(spCirc, spLen, 0, spLap, 18, 0);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-inlet-spigot',
+          partName: `VAV Inlet Spigot Barrel (Ø${dia} · Axle & Flow Sensor Holes)`,
+          foldCount: 0,
+          foldTypeLabel: 'Rolled Spigot + 4 Shaft/Probe Holes',
+          outerContour: spGeo.outer,
+          netContour: spGeo.net,
+          innerHoles: [
+            makeCircleHole(spCirc * 0.25, 18 + spLen * 0.55, 12, 14),
+            makeCircleHole(spCirc * 0.75, 18 + spLen * 0.55, 12, 14),
+            makeCircleHole(spCirc * 0.5, 18 + spLen * 0.28, 9, 12),
+            makeCircleHole(spCirc * 0.5, 18 + spLen * 0.75, 9, 12),
+          ],
+          bendLines: [
+            { id: 'vis-s', p1: { x: spCirc, y: 18 }, p2: { x: spCirc, y: 18 + spLen }, kind: 'seam', label: `LAP +${spLap}` },
+            { id: 'vis-tab', p1: { x: 0, y: 18 }, p2: { x: spCirc, y: 18 }, kind: 'flange', label: 'TAB +18' },
+          ],
+          dimensions: [
+            { id: 'vis-w', p1: { x: 0, y: 18 + spLen }, p2: { x: spCirc + spLap, y: 18 + spLen }, label: `πØ${dia}=${spCirc} mm`, offset: 30 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+
+      // 4D. Circular VAV Damper Blade Disc with Shaft Saddle Holes
+      const discDia = Math.max(70, dia - 4);
+      const discR = discDia * 0.5;
+      const discPoly: Point2D[] = [];
+      for (let i = 0; i < 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        discPoly.push({ x: discR * Math.cos(a), y: discR * Math.sin(a) });
+      }
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-damper-disc',
+          partName: `VAV Primary Damper Disc (Ø${discDia} + Axle Holes)`,
+          foldCount: 0,
+          foldTypeLabel: 'Laser-Cut Blade + 4 Shaft Holes',
+          outerContour: discPoly,
+          innerHoles: [
+            makeCircleHole(-discR * 0.55, 0, 6.5, 12),
+            makeCircleHole(-discR * 0.2, 0, 6.5, 12),
+            makeCircleHole(discR * 0.2, 0, 6.5, 12),
+            makeCircleHole(discR * 0.55, 0, 6.5, 12),
+          ],
+          bendLines: [
+            { id: 'vdd-cl', p1: { x: -discR, y: 0 }, p2: { x: discR, y: 0 }, kind: 'center', label: 'SHAFT AXIS' },
+          ],
+          dimensions: [
+            { id: 'vdd-w', p1: { x: -discR, y: 0 }, p2: { x: discR, y: 0 }, label: `DISC Ø${discDia}`, offset: discR + 22 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+
+      // 4E. Side DDC Control Enclosure Box Cover (with Gland Knockout Holes)
+      const ctrlW = 200;
+      const ctrlH = 140;
+      const ctrlFlap = 55;
+      const ctrlOut = makeNotchedRectContour(ctrlW, ctrlH, ctrlFlap, ctrlFlap, ctrlFlap, ctrlFlap);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-ctrl-box',
+          partName: `DDC Control Enclosure (${ctrlW}×${ctrlH}×${ctrlFlap} · Knockout Holes)`,
+          foldCount: 4,
+          foldTypeLabel: '4-Fold Cover + 2×Ø22 Knockouts',
+          outerContour: ctrlOut.outer,
+          netContour: ctrlOut.net,
+          innerHoles: [
+            makeCircleHole(ctrlFlap + ctrlW * 0.3, ctrlFlap + ctrlH * 0.5, 22, 16),
+            makeCircleHole(ctrlFlap + ctrlW * 0.7, ctrlFlap + ctrlH * 0.5, 22, 16),
+          ],
+          bendLines: [
+            { id: 'vcb-1', p1: { x: ctrlFlap, y: ctrlFlap }, p2: { x: ctrlFlap + ctrlW, y: ctrlFlap }, kind: 'bend', angleDeg: 90 },
+            { id: 'vcb-2', p1: { x: ctrlFlap, y: ctrlFlap + ctrlH }, p2: { x: ctrlFlap + ctrlW, y: ctrlFlap + ctrlH }, kind: 'bend', angleDeg: 90 },
+            { id: 'vcb-3', p1: { x: ctrlFlap, y: ctrlFlap }, p2: { x: ctrlFlap, y: ctrlFlap + ctrlH }, kind: 'bend', angleDeg: 90 },
+            { id: 'vcb-4', p1: { x: ctrlFlap + ctrlW, y: ctrlFlap }, p2: { x: ctrlFlap + ctrlW, y: ctrlFlap + ctrlH }, kind: 'bend', angleDeg: 90 },
+          ],
+          dimensions: [
+            { id: 'vcb-w', p1: { x: ctrlFlap, y: ctrlFlap + ctrlH }, p2: { x: ctrlFlap + ctrlW, y: ctrlFlap + ctrlH }, label: `CTRL ${ctrlW}×${ctrlH}`, offset: 48 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    } else {
+      // Client Free-Issue VAV: supply interface box collar around free-issue unit
+      const perim = 2 * (boxW + boxH);
+      const collarLen = 220;
+      const { outer, net } = makeNotchedRectContour(perim, collarLen, S.maleMm, S.femaleMm, F, F);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-free-collar',
+          partName: `Free-Issue VAV Discharge Interface Sleeve (${boxW}×${boxH})`,
+          foldCount: 3,
+          foldTypeLabel: '4-Wall Interface Collar',
+          outerContour: outer,
+          netContour: net,
+          bendLines: [
+            { id: 'vfc-b1', p1: { x: S.maleMm + boxW, y: F }, p2: { x: S.maleMm + boxW, y: F + collarLen }, kind: 'bend', angleDeg: 90 },
+          ],
+          dimensions: [
+            { id: 'vfc-w', p1: { x: 0, y: F * 2 + collarLen }, p2: { x: S.maleMm + perim + S.femaleMm, y: F * 2 + collarLen }, label: `SLEEVE ${perim}×${collarLen}`, offset: 34 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    // 4F. Multi-Spigot Discharge Plenum Plate + Spigot Collars (when Multi-Spigot Plenum selected)
+    if (isMultiSpigot) {
+      const spCount = boxW >= 420 ? 3 : 2;
+      const outSpDia = Math.max(125, Math.min(200, Math.round(boxH * 0.55)));
+      const outPlate = makeNotchedRectContour(boxW, boxH, 20, 20, 20, 20);
+      const spHoles: Point2D[][] = [];
+      for (let i = 0; i < spCount; i++) {
+        const cx = 20 + ((i + 0.5) / spCount) * boxW;
+        spHoles.push(makeCircleHole(cx, 20 + boxH * 0.5, outSpDia, 22));
+      }
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-multispigot-plate',
+          partName: `Multi-Spigot End Plate (${spCount}× Ø${outSpDia} Cutouts)`,
+          foldCount: 4,
+          foldTypeLabel: `Plenum Cap + ${spCount} Spigot Cutouts`,
+          outerContour: outPlate.outer,
+          netContour: outPlate.net,
+          innerHoles: spHoles,
+          bendLines: [],
+          dimensions: [
+            { id: 'vmp-w', p1: { x: 0, y: boxH + 40 }, p2: { x: boxW + 40, y: boxH + 40 }, label: `${spCount}× Ø${outSpDia} CUTOUTS`, offset: 32 },
+          ],
+          quantityPerFitting: 1,
+        })
+      );
+
+      const outCirc = Math.round(Math.PI * outSpDia);
+      const outSpCol = makeNotchedRectContour(outCirc, 95, 0, 15, 18, 0);
+      parts.push(
+        buildPart(item, settings, {
+          partSuffix: 'vav-out-spigot',
+          partName: `VAV Discharge Spigot Collar (Ø${outSpDia})`,
+          foldCount: 0,
+          foldTypeLabel: 'Rolled Discharge Spigot',
+          outerContour: outSpCol.outer,
+          netContour: outSpCol.net,
+          bendLines: [{ id: 'vos-s', p1: { x: outCirc, y: 18 }, p2: { x: outCirc, y: 113 }, kind: 'seam', label: 'LAP +15' }],
+          dimensions: [
+            { id: 'vos-w', p1: { x: 0, y: 113 }, p2: { x: outCirc + 15, y: 113 }, label: `Ø${outSpDia} CIRC ${outCirc}`, offset: 30 },
+          ],
+          quantityPerFitting: spCount,
+        })
+      );
+    }
+
+    return parts;
+  }
+
+  // 5. Gooseneck Duct (FIT-GSN) -> Elbow + Drop Skirt + Bird Mesh Retainer Frame + Base Frame
+  if (libId === 'lib-fit-gsn' || specs.drop_length_mm !== undefined) {
+    const isRound = specs.shape === 'Round';
+    const dropLen = Math.max(100, Number(specs.drop_length_mm) || 350);
+    const ang = Number(specs.angle_deg) === 135 ? 135 : 180;
+    const baseParts = isRound
+      ? unfoldRoundElbow({ ...item, angle: ang, goreCount: 6 }, settings)
+      : unfoldRadiusElbow({ ...item, angle: ang }, settings);
+
+    const W = Math.max(80, item.width1 || 500);
+    const D = Math.max(80, item.depth1 || 300);
+    const skirtW = isRound ? Math.round(Math.PI * W) : 2 * (W + D);
+    const { outer, net } = makeNotchedRectContour(skirtW, dropLen, S.maleMm, S.femaleMm, 20, F);
+    const dropPart = buildPart(item, settings, {
+      partSuffix: 'gsn-drop',
+      partName: `Gooseneck Drop Skirt (${ang}° · Drop ${dropLen}mm)`,
+      foldCount: isRound ? 0 : 3,
+      foldTypeLabel: isRound ? 'Rolled Hood Skirt' : '4-Sided Hood Skirt',
+      outerContour: outer,
+      netContour: net,
+      bendLines: [],
+      dimensions: [
+        { id: 'gsn-w', p1: { x: 0, y: dropLen + 20 + F }, p2: { x: skirtW + S.maleMm + S.femaleMm, y: dropLen + 20 + F }, label: `SKIRT ${skirtW} mm`, offset: 36 },
+      ],
+      quantityPerFitting: 1,
+    });
+
+    const outParts: FlatPatternPart[] = [...baseParts, dropPart];
+
+    // Bird Screen Retainer Frame (with inner opening cutout & corner rivet holes)
+    if (specs.bird_mesh && specs.bird_mesh !== 'None') {
+      const frameRim = 25;
+      if (isRound) {
+        const outerR = W * 0.5 + frameRim;
+        const ringOuter: Point2D[] = [];
+        for (let i = 0; i < 28; i++) {
+          const a = (i / 28) * Math.PI * 2;
+          ringOuter.push({ x: outerR * Math.cos(a), y: outerR * Math.sin(a) });
+        }
+        outParts.push(
+          buildPart(item, settings, {
+            partSuffix: 'gsn-mesh-frame',
+            partName: `Bird Mesh Retainer Ring (Ø${W} · ${specs.bird_mesh})`,
+            foldCount: 0,
+            foldTypeLabel: 'Screen Ring + Ø Cutout & Rivet Holes',
+            outerContour: ringOuter,
+            innerHoles: [makeCircleHole(0, 0, Math.max(40, W - 16), 24)],
+            bendLines: [],
+            dimensions: [{ id: 'gmr-d', p1: { x: -outerR, y: 0 }, p2: { x: outerR, y: 0 }, label: `RING Ø${Math.round(outerR * 2)}`, offset: outerR + 22 }],
+            quantityPerFitting: 1,
+          })
+        );
+      } else {
+        const fw = W + frameRim * 2;
+        const fd = D + frameRim * 2;
+        const fGeo = makeNotchedRectContour(fw, fd, 0, 0, 0, 0);
+        outParts.push(
+          buildPart(item, settings, {
+            partSuffix: 'gsn-mesh-frame',
+            partName: `Bird Mesh Retainer Frame (${W}×${D} · ${specs.bird_mesh})`,
+            foldCount: 0,
+            foldTypeLabel: 'Screen Frame + Window Cutout & 4 Rivet Holes',
+            outerContour: fGeo.outer,
+            netContour: fGeo.net,
+            innerHoles: [
+              makeRectHole(frameRim, frameRim, W, D),
+              makeCircleHole(12, 12, 6, 10),
+              makeCircleHole(fw - 12, 12, 6, 10),
+              makeCircleHole(12, fd - 12, 6, 10),
+              makeCircleHole(fw - 12, fd - 12, 6, 10),
+            ],
+            bendLines: [],
+            dimensions: [{ id: 'gmf-w', p1: { x: 0, y: fd }, p2: { x: fw, y: fd }, label: `MESH FRAME ${fw}×${fd}`, offset: 30 }],
+            quantityPerFitting: 1,
+          })
+        );
+      }
+    }
+
+    // Curb / Angle Base Mounting Flange with Bolt Holes when Angle Iron Frame
+    if (specs.base_flange === 'Angle Iron Frame') {
+      const rim = 40;
+      const bw = W + rim * 2;
+      const bd = D + rim * 2;
+      const bGeo = makeNotchedRectContour(bw, bd, 0, 0, 0, 0);
+      outParts.push(
+        buildPart(item, settings, {
+          partSuffix: 'gsn-base-frame',
+          partName: `Curb Base Mounting Frame (${W}×${D} · 4×Ø12 Anchor Holes)`,
+          foldCount: 0,
+          foldTypeLabel: 'Curb Frame + Anchor Bolt Holes',
+          outerContour: bGeo.outer,
+          netContour: bGeo.net,
+          innerHoles: [
+            makeRectHole(rim, rim, W, D),
+            makeCircleHole(20, 20, 12, 12),
+            makeCircleHole(bw - 20, 20, 12, 12),
+            makeCircleHole(20, bd - 20, 12, 12),
+            makeCircleHole(bw - 20, bd - 20, 12, 12),
+          ],
+          bendLines: [],
+          dimensions: [{ id: 'gbf-w', p1: { x: 0, y: bd }, p2: { x: bw, y: bd }, label: `BASE FLANGE ${bw}×${bd}`, offset: 30 }],
+          quantityPerFitting: 1,
+        })
+      );
+    }
+
+    return outParts;
+  }
+
+  return null;
+}
+
+/**
  * Master dispatcher: unfolds any DuctItem into its 2D FlatPatternPart list
  */
 export function unfoldDuctItem(
   item: DuctItem,
   settings: FabricationSettings
 ): FlatPatternPart[] {
+  const libParts = unfoldLibraryItem(item, settings);
+  if (libParts) return libParts;
+
   const ft = normalizeFittingType(item.fittingType);
   switch (ft) {
     case 'Straight Duct':
@@ -2110,7 +3319,13 @@ export function computeItemCorners(
 
   const cornersPerEnd = getFlangeCornersPerEnd(item.flangeType, settings);
   const endsPerJoint =
-    ft === 'End Cap' || ft === 'Square-to-Round' || ft === 'Branch / Shoe' || ft === 'Custom DXF'
+    item.lib_id === 'lib-fit-gsn' ||
+    item.lib_id === 'lib-hood-isl' ||
+    item.lib_id === 'lib-hood-wall' ||
+    ft === 'End Cap' ||
+    ft === 'Square-to-Round' ||
+    ft === 'Branch / Shoe' ||
+    ft === 'Custom DXF'
       ? 1
       : 2;
 
@@ -2206,7 +3421,7 @@ export function summarizeDuctItem(
   let activeFoldMode: Exclude<FoldLayoutMode, 'auto'> | undefined;
   let foldOptions: FoldBreakdownOption[] | undefined;
 
-  if (ft === 'Straight Duct') {
+  if (!item.lib_id && ft === 'Straight Duct') {
     const analysis = getStraightDuctFoldAnalysis(item, settings);
     foldSummaryLabel = analysis.summaryLabel;
     activeFoldMode = analysis.selectedMode;

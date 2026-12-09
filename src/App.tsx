@@ -17,6 +17,7 @@ import {
   FlangeType,
   GaugeType,
   InterfaceMode,
+  ItemLibraryEntry,
   ManualNestLayout,
   NestedSheet,
   QuotationConfig,
@@ -40,17 +41,24 @@ import { triggerFileDownload } from './lib/exporters';
 import {
   createWorkspaceBackup,
   deleteCustomTemplateFromIdb,
+  deleteItemLibraryEntryFromIdb,
   deleteJobFromIdb,
   getInitialLocalSnapshot,
   LEGACY_STORAGE_KEYS,
   loadWorkspaceFromIdb,
   parseWorkspaceBackup,
   replaceAllCustomLibraryInIdb,
+  replaceAllItemLibraryInIdb,
   replaceAllJobsInIdb,
   saveCustomTemplateToIdb,
+  saveItemLibraryEntryToIdb,
   saveJobToIdb,
   saveWorkspaceMetaToIdb,
 } from './lib/storage';
+import {
+  SEED_ITEM_LIBRARY,
+  buildDuctItemFromLibraryEntry,
+} from './lib/itemLibrary';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { TopNav } from './components/TopNav';
 import { SettingsDrawer } from './components/SettingsDrawer';
@@ -84,6 +92,7 @@ export default function App() {
     initialSnapshot.job.manualNestLayout ?? null
   );
   const [customLibrary, setCustomLibrary] = useState<CustomDuctTemplate[]>([]);
+  const [itemLibrary, setItemLibrary] = useState<ItemLibraryEntry[]>(SEED_ITEM_LIBRARY);
   const [idbReady, setIdbReady] = useState<boolean>(false);
   const [backupNotice, setBackupNotice] = useState<{
     type: 'ok' | 'err';
@@ -102,6 +111,7 @@ export default function App() {
         if (!active) return;
         setJobs(hydrated.jobs);
         setCustomLibrary(hydrated.customLibrary);
+        setItemLibrary(hydrated.itemLibrary);
         setActiveJobId(hydrated.activeJobId);
         setInterfaceMode(hydrated.interfaceMode);
         setIsDark(hydrated.isDark);
@@ -275,7 +285,8 @@ export default function App() {
       activeJobId,
       interfaceMode,
       isDark,
-      customLibrary
+      customLibrary,
+      itemLibrary
     );
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(
@@ -285,7 +296,7 @@ export default function App() {
     );
     setBackupNotice({
       type: 'ok',
-      text: `Exported ${mergedJobs.length} job(s)${customLibrary.length > 0 ? `, ${customLibrary.length} custom DXF part(s)` : ''}, guidelines & nesting config.`,
+      text: `Exported ${mergedJobs.length} job(s), ${itemLibrary.length} library items${customLibrary.length > 0 ? `, ${customLibrary.length} DXF templates` : ''} & nesting config.`,
     });
   };
 
@@ -315,6 +326,10 @@ export default function App() {
         setCustomLibrary(restored.customLibrary);
         await replaceAllCustomLibraryInIdb(restored.customLibrary);
       }
+      if (restored.itemLibrary) {
+        setItemLibrary(restored.itemLibrary);
+        await replaceAllItemLibraryInIdb(restored.itemLibrary);
+      }
 
       const activeJob =
         restored.jobs.find((j) => j.id === nextActiveId) ?? restored.jobs[0];
@@ -329,7 +344,7 @@ export default function App() {
       setIsDark(nextDark);
       setBackupNotice({
         type: 'ok',
-        text: `Restored ${restored.jobs.length} job(s)${restored.customLibrary ? ` & ${restored.customLibrary.length} custom DXF template(s)` : ''} into IndexedDB.`,
+        text: `Restored ${restored.jobs.length} job(s)${restored.itemLibrary ? `, ${restored.itemLibrary.length} library item(s)` : ''} into IndexedDB.`,
       });
     } catch (err) {
       setBackupNotice({
@@ -442,6 +457,29 @@ export default function App() {
         bboxHeight: tpl.bboxHeight,
       },
     };
+    setItems((prev) => [...prev, nextItem]);
+    setSelectedItemId(nextItem.id);
+  };
+
+  const handleSaveItemLibraryEntry = (entry: ItemLibraryEntry) => {
+    setItemLibrary((prev) => {
+      const idx = prev.findIndex((e) => e.id === entry.id);
+      if (idx === -1) return [entry, ...prev];
+      const next = [...prev];
+      next[idx] = entry;
+      return next;
+    });
+    void saveItemLibraryEntryToIdb(entry);
+  };
+
+  const handleDeleteItemLibraryEntry = (entryId: string) => {
+    setItemLibrary((prev) => prev.filter((e) => e.id !== entryId));
+    void deleteItemLibraryEntryFromIdb(entryId);
+  };
+
+  const handleAddLibraryItemToJob = (entry: ItemLibraryEntry) => {
+    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const nextItem = buildDuctItemFromLibraryEntry(entry, settings, maxNo + 1);
     setItems((prev) => [...prev, nextItem]);
     setSelectedItemId(nextItem.id);
   };
@@ -757,6 +795,7 @@ export default function App() {
             selectedItemId={selectedItemId}
             simpleMode={isSimple}
             customLibrary={customLibrary}
+            itemLibrary={itemLibrary}
             onSelectItem={setSelectedItemId}
             onAddItem={handleAddBlankItem}
             onDuplicateItem={handleDuplicateItem}
@@ -765,6 +804,9 @@ export default function App() {
             onSaveCustomTemplate={handleSaveCustomTemplate}
             onDeleteCustomTemplate={handleDeleteCustomTemplate}
             onAddCustomTemplateItem={handleAddCustomTemplateItem}
+            onSaveItemLibraryEntry={handleSaveItemLibraryEntry}
+            onDeleteItemLibraryEntry={handleDeleteItemLibraryEntry}
+            onAddLibraryItemToJob={handleAddLibraryItemToJob}
             onGoToNesting={() => setActiveTab('nesting')}
           />
         )}
@@ -804,6 +846,7 @@ export default function App() {
             settings={settings}
             quote={quote}
             nesting={effectiveNesting}
+            itemLibrary={itemLibrary}
             onChangeQuote={setQuote}
           />
         )}

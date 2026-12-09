@@ -4,6 +4,7 @@ import {
   DuctItem,
   FabricationSettings,
   FlatPatternPart,
+  ItemLibraryEntry,
   NestedSheet,
   Point2D,
 } from '../types/duct';
@@ -12,6 +13,11 @@ import {
   getGaugeSpec,
   getLockProfile,
 } from './constants';
+import {
+  SEED_ITEM_LIBRARY,
+  formatCustomSpecsSummary,
+  getReadinessLabel,
+} from './itemLibrary';
 import { summarizeDuctItem } from './unfolding';
 
 function dxfLine(x1: number, y1: number, x2: number, y2: number, layer: string): string {
@@ -56,10 +62,11 @@ function dxfText(x: number, y: number, height: number, text: string, layer: stri
 
 /**
  * Multi-layer ASCII DXF Header & Layer Table:
- * - CUT  (Color 3 = Green)  : Outer cut profiles
- * - MARK (Color 2 = Yellow) : Internal bend / flange / seam mark lines
- * - TEXT (Color 4 = Cyan)   : Part IDs & shop text
- * - SHEET (Color 7 = White) : Stock sheet boundary
+ * - CUT       (Color 3 = Green)  : Outer cut profiles
+ * - CUT_INNER (Color 1 = Red)    : Internal holes, bores & cutouts
+ * - MARK      (Color 2 = Yellow) : Internal bend / flange / seam mark lines
+ * - TEXT      (Color 4 = Cyan)   : Part IDs & shop text
+ * - SHEET     (Color 7 = White)  : Stock sheet boundary
  */
 function dxfHeaderAndTables(): string {
   return [
@@ -82,7 +89,7 @@ function dxfHeaderAndTables(): string {
     '2',
     'LAYER',
     '70',
-    '4',
+    '5',
     // CUT -> Green (ACI 3)
     '0',
     'LAYER',
@@ -92,6 +99,17 @@ function dxfHeaderAndTables(): string {
     '0',
     '62',
     '3',
+    '6',
+    'CONTINUOUS',
+    // CUT_INNER -> Red (ACI 1)
+    '0',
+    'LAYER',
+    '2',
+    'CUT_INNER',
+    '70',
+    '0',
+    '62',
+    '1',
     '6',
     'CONTINUOUS',
     // MARK -> Yellow (ACI 2)
@@ -141,9 +159,22 @@ function dxfHeaderAndTables(): string {
 function contourToDxfEntities(
   contour: Point2D[],
   bendLines: BendLine[],
-  partLabel?: string
+  partLabel?: string,
+  innerHoles?: Point2D[][]
 ): string[] {
   const entities: string[] = [];
+
+  // Internal holes / cutouts -> Layer "CUT_INNER" (Red, cut before outer perimeter)
+  if (innerHoles && innerHoles.length > 0) {
+    for (const hole of innerHoles) {
+      if (hole.length < 3) continue;
+      for (let i = 0; i < hole.length; i++) {
+        const a = hole[i];
+        const b = hole[(i + 1) % hole.length];
+        entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT_INNER'));
+      }
+    }
+  }
 
   // Outer cut profiles -> Layer "CUT" (Green)
   for (let i = 0; i < contour.length; i++) {
@@ -174,7 +205,8 @@ export function generatePartDXF(part: FlatPatternPart): string {
   const entities = contourToDxfEntities(
     part.outerContour,
     part.bendLines,
-    `#${part.sourceItemNo} ${part.tagSystem} ${part.partName}`
+    `#${part.sourceItemNo} ${part.tagSystem} ${part.partName}`,
+    part.innerHoles
   );
   return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
 }
@@ -197,7 +229,12 @@ export function generateSheetDXF(sheet: NestedSheet): string {
     const tagCode = inst.part.tagSystem.split(' ')[0] || 'DUCT';
     const label = `#${inst.part.sourceItemNo} ${tagCode} ${inst.part.partName} (${inst.part.gauge})`;
     entities.push(
-      ...contourToDxfEntities(inst.transformedContour, inst.transformedBendLines, label)
+      ...contourToDxfEntities(
+        inst.transformedContour,
+        inst.transformedBendLines,
+        label,
+        inst.transformedHoles
+      )
     );
   }
 
@@ -263,18 +300,15 @@ export function generateSheetGCode(
   let rapidDistanceMm = 0;
   let pierceCount = 0;
 
-  for (const inst of sheet.parts) {
-    const pts = inst.transformedContour;
-    if (pts.length < 3) continue;
-
-    const start = pts[0];
+  const emitClosedLoop = (loopPts: Point2D[], commentLabel?: string) => {
+    if (loopPts.length < 3) return;
+    const start = loopPts[0];
     rapidDistanceMm += Math.hypot(start.x - cursor.x, start.y - cursor.y);
     segments.push({ type: 'rapid', p1: cursor, p2: start });
 
-    lines.push(``);
-    lines.push(
-      `(PART: #${inst.part.sourceItemNo} ${inst.part.tagSystem} - ${inst.part.partName} | ROT ${inst.rotationDeg} DEG)`
-    );
+    if (commentLabel) {
+      lines.push(commentLabel);
+    }
     lines.push(`G00 X${start.x.toFixed(3)} Y${start.y.toFixed(3)}`);
     lines.push(`G00 Z${pierceHeight.toFixed(3)} (PIERCE HEIGHT)`);
     lines.push(`M03 (TORCH / LASER ON)`);
@@ -286,8 +320,8 @@ export function generateSheetGCode(
     pierceCount += 1;
     let prev = start;
 
-    for (let i = 1; i <= pts.length; i++) {
-      const next = pts[i % pts.length];
+    for (let i = 1; i <= loopPts.length; i++) {
+      const next = loopPts[i % loopPts.length];
       const segLen = Math.hypot(next.x - prev.x, next.y - prev.y);
       cutDistanceMm += segLen;
       segments.push({ type: 'cut', p1: prev, p2: next });
@@ -298,6 +332,25 @@ export function generateSheetGCode(
     lines.push(`M05 (TORCH / LASER OFF)`);
     lines.push(`G00 Z${safeZ.toFixed(3)}`);
     cursor = start;
+  };
+
+  for (const inst of sheet.parts) {
+    const pts = inst.transformedContour;
+    if (pts.length < 3) continue;
+
+    lines.push(``);
+    lines.push(
+      `(PART: #${inst.part.sourceItemNo} ${inst.part.tagSystem} - ${inst.part.partName} | ROT ${inst.rotationDeg} DEG)`
+    );
+
+    // Cut all internal cutouts / holes first so part remains anchored on skeleton
+    const holes = inst.transformedHoles ?? [];
+    for (let hi = 0; hi < holes.length; hi++) {
+      emitClosedLoop(holes[hi], `(INNER CUTOUT ${hi + 1}/${holes.length})`);
+    }
+
+    // Cut outer blank perimeter last
+    emitClosedLoop(pts, holes.length > 0 ? `(OUTER PERIMETER)` : undefined);
   }
 
   rapidDistanceMm += Math.hypot(cursor.x, cursor.y);
@@ -347,10 +400,11 @@ export async function generateAllSheetsDxfZip(
       `Total Sheets: ${sheets.length}`,
       ``,
       `Layer Mapping (FastCAM / CypCut / Lantek / ProNest):`,
-      `  CUT   (Color 3 - Green)  : Outer cut contours`,
-      `  MARK  (Color 2 - Yellow) : Internal bend, flange, and seam mark lines`,
-      `  TEXT  (Color 4 - Cyan)   : Part IDs and shop labels`,
-      `  SHEET (Color 7 - White)  : Stock sheet boundary`,
+      `  CUT       (Color 3 - Green)  : Outer cut contours`,
+      `  CUT_INNER (Color 1 - Red)    : Internal holes, bores & cutouts (cut prior to perimeter)`,
+      `  MARK      (Color 2 - Yellow) : Internal bend, flange, and seam mark lines`,
+      `  TEXT      (Color 4 - Cyan)   : Part IDs and shop labels`,
+      `  SHEET     (Color 7 - White)  : Stock sheet boundary`,
     ].join('\n')
   );
 
@@ -381,11 +435,17 @@ export async function generateAllSheetsGCodeZip(
 /**
  * Generates CSV Bill of Materials & Cutting Schedule
  */
-export function generateBomCSV(items: DuctItem[], settings: FabricationSettings): string {
+export function generateBomCSV(
+  items: DuctItem[],
+  settings: FabricationSettings,
+  itemLibrary: ItemLibraryEntry[] = SEED_ITEM_LIBRARY
+): string {
   const headers = [
     'Item #',
     'Tag / System',
+    'Library Code',
     'Fitting Type',
+    'Material',
     'W1 (mm)',
     'D1 (mm)',
     'W2 (mm)',
@@ -401,6 +461,8 @@ export function generateBomCSV(items: DuctItem[], settings: FabricationSettings)
     'Unfolded Parts Count',
     'Gross Blank Area (m2)',
     'Weight (kg)',
+    'Bought-Out / Free-Issue Readiness',
+    'Custom Specs Summary',
     'Notes',
   ];
 
@@ -408,16 +470,25 @@ export function generateBomCSV(items: DuctItem[], settings: FabricationSettings)
     const summary = summarizeDuctItem(item, settings);
     const flangeMm = getFlangeAllowanceMm(item.flangeType, settings);
     const seamMm = getLockProfile(settings.seamType, settings).femaleMm;
+    const libEntry = item.lib_id
+      ? itemLibrary.find((l) => l.id === item.lib_id) ?? null
+      : null;
 
-    const fittingLabel =
-      item.fittingType === 'Custom DXF' && item.customData?.name
+    const fittingLabel = libEntry
+      ? libEntry.name
+      : item.fittingType === 'Custom DXF' && item.customData?.name
         ? `Custom DXF: ${item.customData.name}`
         : item.fittingType;
+
+    const specsSummary = libEntry ? formatCustomSpecsSummary(item, libEntry) : '';
+    const readiness = getReadinessLabel(item, libEntry) ?? 'Sheet Metal Only';
 
     return [
       item.itemNo,
       `"${item.tagSystem.replace(/"/g, '""')}"`,
+      `"${libEntry?.code ?? ''}"`,
       `"${fittingLabel.replace(/"/g, '""')}"`,
+      `"${(item.material ?? item.gauge).replace(/"/g, '""')}"`,
       item.width1,
       item.depth1,
       item.width2,
@@ -433,6 +504,8 @@ export function generateBomCSV(items: DuctItem[], settings: FabricationSettings)
       summary.totalPartsCount,
       summary.grossAreaSqM.toFixed(3),
       summary.totalWeightKg.toFixed(2),
+      `"${readiness.replace(/"/g, '""')}"`,
+      `"${specsSummary.replace(/"/g, '""')}"`,
       `"${(item.notes ?? '').replace(/"/g, '""')}"`,
     ].join(',');
   });
