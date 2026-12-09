@@ -1,4 +1,6 @@
 import {
+  CustomDuctSnapshot,
+  CustomDuctTemplate,
   DuctItem,
   FabricationSettings,
   InterfaceMode,
@@ -15,9 +17,10 @@ import {
 } from './constants';
 
 const DB_NAME = 'imfab_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_JOBS = 'jobs';
 const STORE_META = 'meta';
+const STORE_LIBRARY = 'customLibrary';
 
 export const LEGACY_STORAGE_KEYS = {
   items: ['imfab_items_v1', 'ductcam_items_v1'],
@@ -37,6 +40,7 @@ interface WorkspaceMetaRecord {
 
 export interface HydratedWorkspaceState {
   jobs: SavedJobRecord[];
+  customLibrary: CustomDuctTemplate[];
   activeJobId: string;
   interfaceMode: InterfaceMode;
   isDark: boolean;
@@ -95,11 +99,62 @@ export function normalizeQuote(
   };
 }
 
+function normalizeCustomSnapshot(raw: unknown): CustomDuctSnapshot | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Partial<CustomDuctSnapshot>;
+  if (!Array.isArray(obj.outerContour) || obj.outerContour.length < 3) return undefined;
+  return {
+    templateId: typeof obj.templateId === 'string' ? obj.templateId : undefined,
+    name: typeof obj.name === 'string' && obj.name ? obj.name : 'Custom DXF Part',
+    outerContour: obj.outerContour.map((p) => ({
+      x: Number(p.x) || 0,
+      y: Number(p.y) || 0,
+    })),
+    bendLines: Array.isArray(obj.bendLines) ? obj.bendLines : [],
+    bboxWidth: Math.max(10, Number(obj.bboxWidth) || 300),
+    bboxHeight: Math.max(10, Number(obj.bboxHeight) || 200),
+  };
+}
+
+export function normalizeCustomTemplate(raw: unknown, idx = 0): CustomDuctTemplate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<CustomDuctTemplate>;
+  if (!Array.isArray(obj.outerContour) || obj.outerContour.length < 3) return null;
+  return {
+    id: typeof obj.id === 'string' && obj.id ? obj.id : `tpl-${Date.now()}-${idx}`,
+    name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `Custom Part #${idx + 1}`,
+    sourceFileName: typeof obj.sourceFileName === 'string' ? obj.sourceFileName : 'custom.dxf',
+    outerContour: obj.outerContour.map((p) => ({
+      x: Number(p.x) || 0,
+      y: Number(p.y) || 0,
+    })),
+    bendLines: Array.isArray(obj.bendLines) ? obj.bendLines : [],
+    bboxWidth: Math.max(10, Number(obj.bboxWidth) || 300),
+    bboxHeight: Math.max(10, Number(obj.bboxHeight) || 200),
+    defaultDepthMm: Math.max(20, Number(obj.defaultDepthMm) || 250),
+    defaultFlangeType: typeof obj.defaultFlangeType === 'string' && obj.defaultFlangeType ? obj.defaultFlangeType : 'Raw Edge',
+    defaultGauge: typeof obj.defaultGauge === 'string' && obj.defaultGauge ? obj.defaultGauge : '22G',
+    notes: typeof obj.notes === 'string' ? obj.notes : undefined,
+    createdAt: typeof obj.createdAt === 'string' && obj.createdAt ? obj.createdAt : new Date().toISOString(),
+  };
+}
+
+export function normalizeCustomLibrary(raw?: unknown): CustomDuctTemplate[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomDuctTemplate[] = [];
+  raw.forEach((entry, idx) => {
+    const t = normalizeCustomTemplate(entry, idx);
+    if (t) out.push(t);
+  });
+  return out;
+}
+
 export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((entry, idx) => {
     const it = (entry ?? {}) as Partial<DuctItem>;
     const fittingType = normalizeFittingType(it.fittingType);
+    const customData = normalizeCustomSnapshot(it.customData);
     return {
       id: typeof it.id === 'string' && it.id ? it.id : `item-${Date.now()}-${idx}`,
       itemNo: typeof it.itemNo === 'number' && it.itemNo > 0 ? it.itemNo : idx + 1,
@@ -118,6 +173,7 @@ export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
       offsetDirection: it.offsetDirection,
       goreCount: it.goreCount,
       notes: typeof it.notes === 'string' ? it.notes : undefined,
+      customData,
     };
   });
 }
@@ -208,6 +264,9 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
       }
+      if (!db.objectStoreNames.contains(STORE_LIBRARY)) {
+        db.createObjectStore(STORE_LIBRARY, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
@@ -230,6 +289,68 @@ function idbGetMeta(db: IDBDatabase): Promise<WorkspaceMetaRecord | null> {
     req.onsuccess = () => resolve((req.result as WorkspaceMetaRecord) ?? null);
     req.onerror = () => reject(req.error);
   });
+}
+
+function idbGetAllLibrary(db: IDBDatabase): Promise<CustomDuctTemplate[]> {
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains(STORE_LIBRARY)) {
+      resolve([]);
+      return;
+    }
+    const tx = db.transaction(STORE_LIBRARY, 'readonly');
+    const req = tx.objectStore(STORE_LIBRARY).getAll();
+    req.onsuccess = () => resolve((req.result as CustomDuctTemplate[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveCustomTemplateToIdb(tpl: CustomDuctTemplate): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_LIBRARY, 'readwrite');
+      tx.objectStore(STORE_LIBRARY).put(tpl);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteCustomTemplateFromIdb(templateId: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_LIBRARY, 'readwrite');
+      tx.objectStore(STORE_LIBRARY).delete(templateId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function replaceAllCustomLibraryInIdb(templates: CustomDuctTemplate[]): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_LIBRARY, 'readwrite');
+      const store = tx.objectStore(STORE_LIBRARY);
+      store.clear();
+      for (const tpl of templates) {
+        store.put(tpl);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
 }
 
 export async function saveJobToIdb(job: SavedJobRecord): Promise<void> {
@@ -316,11 +437,16 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
   const snapshot = getInitialLocalSnapshot();
   try {
     const db = await openDatabase();
-    const [existingJobs, existingMeta] = await Promise.all([
+    const [existingJobs, existingMeta, rawLibrary] = await Promise.all([
       idbGetAllJobs(db),
       idbGetMeta(db),
+      idbGetAllLibrary(db),
     ]);
     db.close();
+
+    const customLibrary = normalizeCustomLibrary(rawLibrary).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
 
     if (existingJobs.length > 0) {
       const normalizedJobs = existingJobs
@@ -341,6 +467,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
 
       return {
         jobs: normalizedJobs,
+        customLibrary,
         activeJobId: activeId,
         interfaceMode: existingMeta?.interfaceMode ?? snapshot.interfaceMode,
         isDark: existingMeta?.isDark ?? snapshot.isDark,
@@ -357,6 +484,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
 
     return {
       jobs: [snapshot.job],
+      customLibrary,
       activeJobId: snapshot.job.id,
       interfaceMode: snapshot.interfaceMode,
       isDark: snapshot.isDark,
@@ -365,6 +493,7 @@ export async function loadWorkspaceFromIdb(): Promise<HydratedWorkspaceState> {
   } catch {
     return {
       jobs: [snapshot.job],
+      customLibrary: [],
       activeJobId: snapshot.job.id,
       interfaceMode: snapshot.interfaceMode,
       isDark: snapshot.isDark,
@@ -377,7 +506,8 @@ export function createWorkspaceBackup(
   jobs: SavedJobRecord[],
   activeJobId: string,
   interfaceMode: InterfaceMode,
-  isDark: boolean
+  isDark: boolean,
+  customLibrary: CustomDuctTemplate[] = []
 ): WorkspaceBackupPayload {
   return {
     app: 'IMfab',
@@ -387,11 +517,13 @@ export function createWorkspaceBackup(
     interfaceMode,
     isDark,
     jobs,
+    customLibrary,
   };
 }
 
 export function parseWorkspaceBackup(rawJson: string): {
   jobs: SavedJobRecord[];
+  customLibrary?: CustomDuctTemplate[];
   activeJobId?: string;
   interfaceMode?: InterfaceMode;
   isDark?: boolean;
@@ -400,6 +532,10 @@ export function parseWorkspaceBackup(rawJson: string): {
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Backup file is not a valid JSON object.');
   }
+
+  const customLibrary = Array.isArray(parsed.customLibrary)
+    ? normalizeCustomLibrary(parsed.customLibrary)
+    : undefined;
 
   // Case A: Full multi-job IMfab workspace backup
   if (Array.isArray(parsed.jobs) && parsed.jobs.length > 0) {
@@ -428,6 +564,7 @@ export function parseWorkspaceBackup(rawJson: string): {
 
     return {
       jobs,
+      customLibrary,
       activeJobId: typeof parsed.activeJobId === 'string' ? parsed.activeJobId : jobs[0].id,
       interfaceMode:
         parsed.interfaceMode === 'advanced' || parsed.interfaceMode === 'simple'
@@ -454,6 +591,7 @@ export function parseWorkspaceBackup(rawJson: string): {
     };
     return {
       jobs: [singleJob],
+      customLibrary,
       activeJobId: singleJob.id,
     };
   }

@@ -695,18 +695,23 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                       <tr key={item.id}>
                         <td className="py-2 pr-3 font-mono tabular-nums">{item.itemNo}</td>
                         <td className="py-2 px-3 font-medium">{item.tagSystem}</td>
-                        <td className="py-2 px-3">{item.fittingType}</td>
+                        <td className="py-2 px-3">
+                          {item.fittingType === 'Custom DXF' && item.customData?.name
+                            ? `Custom DXF: ${item.customData.name}`
+                            : item.fittingType}
+                        </td>
                         <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
                           {isRoundFittingType(item.fittingType)
                             ? `Ø${item.width1}${item.width2 !== item.width1 ? ` → Ø${item.width2}` : ''}`
                             : item.fittingType === 'Square-to-Round'
                               ? `${item.width1}×${item.depth1} → Ø${item.width2}`
-                              : `${item.width1}×${item.depth1}${
-                                  item.width2 !== item.width1 || item.depth2 !== item.depth1
-                                    ? ` → ${item.width2}×${item.depth2}`
-                                    : ''
-                                }`}{' '}
-                          · L/R:{item.lengthOrRadius}
+                              : item.fittingType === 'Custom DXF'
+                                ? `${item.width1}×${item.depth1} mm (Depth ${item.lengthOrRadius})`
+                                : `${item.width1}×${item.depth1}${
+                                    item.width2 !== item.width1 || item.depth2 !== item.depth1
+                                      ? ` → ${item.width2}×${item.depth2}`
+                                      : ''
+                                  } · L/R:${item.lengthOrRadius}`}
                         </td>
                         <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-400">
                           {item.flangeType} · {item.gauge}

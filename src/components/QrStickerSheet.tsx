@@ -44,7 +44,14 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
           : item.width2 !== item.width1 || item.depth2 !== item.depth1
             ? `${item.width1}×${item.depth1} → ${item.width2}×${item.depth2}`
             : `${item.width1}×${item.depth1}`;
-      const sizeBase = `${dimPart} · ${isRadiusElbow ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
+      const fittingLabel =
+        item.fittingType === 'Custom DXF' && item.customData?.name
+          ? `DXF: ${item.customData.name}`
+          : item.fittingType;
+      const sizeBase =
+        item.fittingType === 'Custom DXF'
+          ? `${Math.round(item.width1)}×${Math.round(item.depth1)} (Depth ${item.lengthOrRadius})`
+          : `${dimPart} · ${isRadiusElbow ? `R${item.lengthOrRadius}` : `L${item.lengthOrRadius}`}`;
 
       if (granularity === 'item') {
         for (let q = 1; q <= qty; q++) {
@@ -53,7 +60,7 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
             job: settings.projectName,
             id: partId,
             tag: item.tagSystem,
-            type: item.fittingType,
+            type: fittingLabel,
             size: sizeBase,
             flange: item.flangeType,
             gauge: item.gauge,
@@ -62,8 +69,8 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
             key: `${item.id}-q${q}`,
             partId,
             tagSystem: item.tagSystem,
-            fittingType: item.fittingType,
-            partLabel: item.fittingType,
+            fittingType: fittingLabel,
+            partLabel: fittingLabel,
             sizeText: `${sizeBase} mm`,
             flangeType: item.flangeType,
             gaugeLabel: getGaugeSpec(item.gauge, settings).label,

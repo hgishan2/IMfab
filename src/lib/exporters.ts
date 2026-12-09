@@ -409,10 +409,15 @@ export function generateBomCSV(items: DuctItem[], settings: FabricationSettings)
     const flangeMm = getFlangeAllowanceMm(item.flangeType, settings);
     const seamMm = getLockProfile(settings.seamType, settings).femaleMm;
 
+    const fittingLabel =
+      item.fittingType === 'Custom DXF' && item.customData?.name
+        ? `Custom DXF: ${item.customData.name}`
+        : item.fittingType;
+
     return [
       item.itemNo,
       `"${item.tagSystem.replace(/"/g, '""')}"`,
-      `"${item.fittingType}"`,
+      `"${fittingLabel.replace(/"/g, '""')}"`,
       item.width1,
       item.depth1,
       item.width2,

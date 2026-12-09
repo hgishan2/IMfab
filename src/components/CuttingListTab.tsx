@@ -8,8 +8,10 @@ import {
   Sliders,
   CheckCircle2,
   XCircle,
+  FileCode2,
 } from 'lucide-react';
 import {
+  CustomDuctTemplate,
   DuctItem,
   FabricationSettings,
   FittingType,
@@ -18,7 +20,7 @@ import {
   GaugeType,
 } from '../types/duct';
 import {
-  FITTING_CATALOG,
+  CUSTOM_FITTING_TYPES,
   getFittingCatalogEntry,
   normalizeFittingType,
   RECTANGULAR_FITTING_TYPES,
@@ -27,17 +29,24 @@ import {
 import { computeCornerRequirements, summarizeDuctItem } from '../lib/unfolding';
 import { FlatPatternPreview } from './FlatPatternPreview';
 import { Duct3DPreview } from './Duct3DPreview';
+import { CustomDuctLibraryModal } from './CustomDuctLibraryModal';
 
 interface CuttingListTabProps {
   items: DuctItem[];
   settings: FabricationSettings;
   selectedItemId: string | null;
   simpleMode?: boolean;
+  customLibrary: CustomDuctTemplate[];
   onSelectItem: (id: string | null) => void;
   onAddItem: (presetType?: FittingType) => void;
   onDuplicateItem: (id: string) => void;
   onUpdateItem: (id: string, patch: Partial<DuctItem>) => void;
   onDeleteItem: (id: string) => void;
+  onSaveCustomTemplate: (
+    tpl: Omit<CustomDuctTemplate, 'id' | 'createdAt'>
+  ) => CustomDuctTemplate;
+  onDeleteCustomTemplate: (templateId: string) => void;
+  onAddCustomTemplateItem: (tpl: CustomDuctTemplate, qty?: number) => void;
   onGoToNesting: () => void;
 }
 
@@ -46,16 +55,21 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   settings,
   selectedItemId,
   simpleMode = false,
+  customLibrary,
   onSelectItem,
   onAddItem,
   onDuplicateItem,
   onUpdateItem,
   onDeleteItem,
+  onSaveCustomTemplate,
+  onDeleteCustomTemplate,
+  onAddCustomTemplateItem,
   onGoToNesting,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [fittingFilter, setFittingFilter] = useState<string>('ALL');
-  const [addPresetType, setAddPresetType] = useState<FittingType>('Straight Duct');
+  const [addPresetValue, setAddPresetValue] = useState<string>('Straight Duct');
+  const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -67,6 +81,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         it.tagSystem.toLowerCase().includes(q) ||
         normalized.toLowerCase().includes(q) ||
         String(it.itemNo).includes(q) ||
+        (it.customData?.name ?? '').toLowerCase().includes(q) ||
         (it.notes ?? '').toLowerCase().includes(q)
       );
     });
@@ -196,17 +211,41 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   </option>
                 ))}
               </optgroup>
+              <optgroup label="Custom DXF Library">
+                {CUSTOM_FITTING_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    {ft}
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Custom DXF Library Upload & Saved Templates Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setLibraryModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>DXF Library ({customLibrary.length})</span>
+            </button>
+
             {/* CAMduct Quick-Add Fitting Type Selector */}
             <div className="inline-flex items-center rounded-md overflow-hidden border border-blue-600">
               <select
                 aria-label="Select duct or fitting type to add"
-                value={addPresetType}
-                onChange={(e) => setAddPresetType(e.target.value as FittingType)}
-                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none"
+                value={addPresetValue}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__open_dxf_library__') {
+                    setLibraryModalOpen(true);
+                    return;
+                  }
+                  setAddPresetValue(val);
+                }}
+                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none max-w-48"
               >
                 <optgroup label="Rectangular & Transitions">
                   {RECTANGULAR_FITTING_TYPES.map((ft) => (
@@ -222,10 +261,32 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                     </option>
                   ))}
                 </optgroup>
+                <optgroup label="Custom DXF Library">
+                  {customLibrary.map((tpl) => (
+                    <option key={tpl.id} value={`custom:${tpl.id}`}>
+                      DXF: {tpl.name} ({Math.round(tpl.bboxWidth)}×{Math.round(tpl.bboxHeight)})
+                    </option>
+                  ))}
+                  <option value="__open_dxf_library__">
+                    + Upload / Manage DXF Library...
+                  </option>
+                </optgroup>
               </select>
               <button
                 type="button"
-                onClick={() => onAddItem(addPresetType)}
+                onClick={() => {
+                  if (addPresetValue.startsWith('custom:')) {
+                    const tplId = addPresetValue.slice(7);
+                    const found = customLibrary.find((t) => t.id === tplId);
+                    if (found) {
+                      onAddCustomTemplateItem(found, 1);
+                    } else {
+                      setLibraryModalOpen(true);
+                    }
+                    return;
+                  }
+                  onAddItem(addPresetValue as FittingType);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -251,11 +312,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               No ductwork items in the cutting list yet.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Add your first straight duct, transition, or round spiral fitting to inspect it in 3D and nest sheets.
+              Add your first straight duct, transition, round spiral fitting, or upload a Custom DXF part.
             </p>
             <button
               type="button"
-              onClick={() => onAddItem(addPresetType)}
+              onClick={() => onAddItem('Straight Duct')}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -354,6 +415,15 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                               </option>
                             ))}
                           </optgroup>
+                          {row.fittingType === 'Custom DXF' && (
+                            <optgroup label="Custom DXF">
+                              <option value="Custom DXF">
+                                {row.customData?.name
+                                  ? `DXF: ${row.customData.name}`
+                                  : 'Custom DXF'}
+                              </option>
+                            </optgroup>
+                          )}
                         </select>
                       </td>
 
@@ -642,7 +712,10 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                     <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                     <span>
-                      Item #{selectedItem.itemNo} — {selectedSpec.shortLabel}
+                      Item #{selectedItem.itemNo} —{' '}
+                      {selectedItem.fittingType === 'Custom DXF' && selectedItem.customData?.name
+                        ? selectedItem.customData.name
+                        : selectedSpec.shortLabel}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -650,7 +723,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   </p>
                 </div>
                 <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                  {selectedSpec.category === 'round' ? 'Round/Spiral' : 'Rectangular'}
+                  {selectedSpec.category === 'round'
+                    ? 'Round/Spiral'
+                    : selectedSpec.category === 'custom'
+                      ? 'Custom DXF'
+                      : 'Rectangular'}
                 </span>
               </div>
 
@@ -927,6 +1004,17 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
 
       {/* Live 2D Flat Pattern SVG Preview for Selected Item */}
       {!simpleMode && <FlatPatternPreview item={selectedItem} settings={settings} />}
+
+      {/* Offline Custom DXF Duct Library Modal */}
+      <CustomDuctLibraryModal
+        open={libraryModalOpen}
+        onClose={() => setLibraryModalOpen(false)}
+        templates={customLibrary}
+        settings={settings}
+        onSaveTemplate={onSaveCustomTemplate}
+        onDeleteTemplate={onDeleteCustomTemplate}
+        onAddTemplateToList={onAddCustomTemplateItem}
+      />
     </div>
   );
 };

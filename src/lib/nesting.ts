@@ -1,4 +1,5 @@
 import {
+  BendLine,
   DuctItem,
   FabricationSettings,
   FlatPatternPart,
@@ -17,7 +18,8 @@ interface AABB {
   maxY: number;
 }
 
-type RotationDeg = 0 | 90 | 180 | 270;
+type RotationDeg = number;
+type AutoRotationDeg = 0 | 90 | 180 | 270;
 
 interface ShapeVariant {
   part: FlatPatternPart;
@@ -25,6 +27,7 @@ interface ShapeVariant {
   w: number;
   h: number;
   localPoly: Point2D[];
+  localBends: BendLine[];
   edgeAabbs: AABB[];
   fillRatio: number;
   isNearRect: boolean;
@@ -42,11 +45,16 @@ interface PlacedPolygon {
   instance: NestedPartInstance;
 }
 
-function rotatePoint(
+function normalizeDeg(deg: number): number {
+  const n = ((deg % 360) + 360) % 360;
+  return Number(n.toFixed(1));
+}
+
+function rotatePoint90(
   p: Point2D,
   bboxW: number,
   bboxH: number,
-  deg: RotationDeg
+  deg: AutoRotationDeg
 ): Point2D {
   switch (deg) {
     case 0:
@@ -60,15 +68,78 @@ function rotatePoint(
   }
 }
 
-function getRotatedDimensions(
-  bboxW: number,
-  bboxH: number,
-  deg: RotationDeg
-): { w: number; h: number } {
-  if (deg === 90 || deg === 270) {
-    return { w: bboxH, h: bboxW };
+function rotateContourAndBends(
+  part: FlatPatternPart,
+  deg: number
+): {
+  deg: number;
+  w: number;
+  h: number;
+  localPoly: Point2D[];
+  localBends: BendLine[];
+} {
+  const norm = normalizeDeg(deg);
+  if (norm === 0 || norm === 90 || norm === 180 || norm === 270) {
+    const d = norm as AutoRotationDeg;
+    const w = d === 90 || d === 270 ? part.bboxHeight : part.bboxWidth;
+    const h = d === 90 || d === 270 ? part.bboxWidth : part.bboxHeight;
+    return {
+      deg: d,
+      w,
+      h,
+      localPoly: part.outerContour.map((p) => rotatePoint90(p, part.bboxWidth, part.bboxHeight, d)),
+      localBends: part.bendLines.map((bl) => ({
+        ...bl,
+        p1: rotatePoint90(bl.p1, part.bboxWidth, part.bboxHeight, d),
+        p2: rotatePoint90(bl.p2, part.bboxWidth, part.bboxHeight, d),
+      })),
+    };
   }
-  return { w: bboxW, h: bboxH };
+
+  // Arbitrary rotation angle matching legacy CCW convention (phi = -norm * PI/180 in Y-down space)
+  const phi = -(norm * Math.PI) / 180;
+  const c = Math.cos(phi);
+  const s = Math.sin(phi);
+  const rotRaw = (p: Point2D): Point2D => ({
+    x: p.x * c - p.y * s,
+    y: p.x * s + p.y * c,
+  });
+
+  const rawPoly = part.outerContour.map(rotRaw);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < rawPoly.length; i++) {
+    const p = rawPoly[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    minY = 0;
+    maxX = part.bboxWidth;
+    maxY = part.bboxHeight;
+  }
+
+  const shift = (p: Point2D): Point2D => ({
+    x: Number((p.x - minX).toFixed(2)),
+    y: Number((p.y - minY).toFixed(2)),
+  });
+
+  return {
+    deg: norm,
+    w: Number((maxX - minX).toFixed(2)),
+    h: Number((maxY - minY).toFixed(2)),
+    localPoly: rawPoly.map(shift),
+    localBends: part.bendLines.map((bl) => ({
+      ...bl,
+      p1: shift(rotRaw(bl.p1)),
+      p2: shift(rotRaw(bl.p2)),
+    })),
+  };
 }
 
 function translatePoint(p: Point2D, dx: number, dy: number): Point2D {
@@ -126,11 +197,8 @@ function extractConcaveAnchors(
   ];
 }
 
-function buildShapeVariant(part: FlatPatternPart, deg: RotationDeg): ShapeVariant {
-  const { w, h } = getRotatedDimensions(part.bboxWidth, part.bboxHeight, deg);
-  const localPoly = part.outerContour.map((p) =>
-    rotatePoint(p, part.bboxWidth, part.bboxHeight, deg)
-  );
+function buildShapeVariant(part: FlatPatternPart, rawDeg: RotationDeg): ShapeVariant {
+  const { deg, w, h, localPoly, localBends } = rotateContourAndBends(part, rawDeg);
   const edgeAabbs: AABB[] = [];
   for (let i = 0; i < localPoly.length; i++) {
     const a = localPoly[i];
@@ -143,13 +211,17 @@ function buildShapeVariant(part: FlatPatternPart, deg: RotationDeg): ShapeVarian
     });
   }
   const fillRatio = part.grossAreaMm2 / Math.max(1, w * h);
-  const isNearRect = fillRatio > 0.94 && Math.min(w, h) > 80;
+  const isNearRect =
+    (deg === 0 || deg === 90 || deg === 180 || deg === 270) &&
+    fillRatio > 0.94 &&
+    Math.min(w, h) > 80;
   return {
     part,
     deg,
     w,
     h,
     localPoly,
+    localBends,
     edgeAabbs,
     fillRatio,
     isNearRect,
@@ -379,14 +451,14 @@ function buildPlacedInstance(
   x: number,
   y: number
 ): PlacedPolygon {
-  const { part, deg, w, h, localPoly, edgeAabbs } = variant;
+  const { part, deg, w, h, localPoly, localBends, edgeAabbs } = variant;
   const rx = Number(x.toFixed(2));
   const ry = Number(y.toFixed(2));
   const transformedOuter = localPoly.map((p) => translatePoint(p, rx, ry));
-  const rotatedBends = part.bendLines.map((bl) => ({
+  const rotatedBends = localBends.map((bl) => ({
     ...bl,
-    p1: translatePoint(rotatePoint(bl.p1, part.bboxWidth, part.bboxHeight, deg), rx, ry),
-    p2: translatePoint(rotatePoint(bl.p2, part.bboxWidth, part.bboxHeight, deg), rx, ry),
+    p1: translatePoint(bl.p1, rx, ry),
+    p2: translatePoint(bl.p2, rx, ry),
   }));
 
   return {
@@ -1401,7 +1473,7 @@ export function computePartsSignature(
     const qty = Math.max(1, it.quantity);
     for (const p of parts) {
       tokens.push(
-        `${p.partId}:${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}:${p.gauge}:${p.quantityPerFitting * qty}`
+        `${p.partId}:${p.partName}:${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}:${p.gauge}:${p.quantityPerFitting * qty}`
       );
     }
   }
@@ -1416,19 +1488,17 @@ export function transformPlacedInstance(
   instanceId: string,
   x: number,
   y: number,
-  rotationDeg: 0 | 90 | 180 | 270
+  rotationDeg: number
 ): NestedPartInstance {
-  const { w, h } = getRotatedDimensions(part.bboxWidth, part.bboxHeight, rotationDeg);
+  const { deg, w, h, localPoly, localBends } = rotateContourAndBends(part, rotationDeg);
   const rx = Number(x.toFixed(1));
   const ry = Number(y.toFixed(1));
 
-  const transformedContour = part.outerContour.map((p) =>
-    translatePoint(rotatePoint(p, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry)
-  );
-  const transformedBendLines = part.bendLines.map((bl) => ({
+  const transformedContour = localPoly.map((p) => translatePoint(p, rx, ry));
+  const transformedBendLines = localBends.map((bl) => ({
     ...bl,
-    p1: translatePoint(rotatePoint(bl.p1, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry),
-    p2: translatePoint(rotatePoint(bl.p2, part.bboxWidth, part.bboxHeight, rotationDeg), rx, ry),
+    p1: translatePoint(bl.p1, rx, ry),
+    p2: translatePoint(bl.p2, rx, ry),
   }));
 
   return {
@@ -1436,7 +1506,7 @@ export function transformPlacedInstance(
     part,
     x: rx,
     y: ry,
-    rotationDeg,
+    rotationDeg: deg,
     placedWidth: Number(w.toFixed(2)),
     placedHeight: Number(h.toFixed(2)),
     transformedContour,
@@ -1642,7 +1712,7 @@ export function applyManualNestLayout(
       sheetGauge: GaugeType | 'MIXED';
       x: number;
       y: number;
-      rotationDeg: 0 | 90 | 180 | 270;
+      rotationDeg: number;
     }[];
   } | null | undefined,
   currentSignature: string,

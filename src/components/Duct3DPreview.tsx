@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Box, Grid, Layers, RotateCcw } from 'lucide-react';
+import { Box, Columns2, Grid, Layers, RotateCcw } from 'lucide-react';
 import { DuctItem, FabricationSettings } from '../types/duct';
 import { getFittingCatalogEntry, normalizeFittingType } from '../lib/constants';
+import { scaleCustomPartGeometry } from '../lib/customLibrary';
 import { summarizeDuctItem } from '../lib/unfolding';
+import { DuctOrthoViews } from './DuctOrthoViews';
 
 interface Duct3DPreviewProps {
   item: DuctItem | null;
@@ -620,6 +622,55 @@ function buildDuctCompositeMesh(
       bead.position.z = skirt * 0.45;
       root.add(bead);
     }
+  } else if (ft === 'Custom DXF') {
+    const depth3D = Math.min(1.4, Math.max(0.08, LR));
+    if (item.customData && item.customData.outerContour.length >= 3) {
+      const scaled = scaleCustomPartGeometry(item.customData, item.width1, item.depth1);
+      const cx = scaled.bboxWidth * 0.5;
+      const cy = scaled.bboxHeight * 0.5;
+      // Simplify slightly if huge polygon so WebGL stays super responsive
+      const srcPts = scaled.outerContour;
+      const stride = srcPts.length > 96 ? Math.ceil(srcPts.length / 96) : 1;
+      const sampled = srcPts.filter((_, idx) => idx % stride === 0);
+      const ringA = sampled.map(
+        (p) => new THREE.Vector3((p.x - cx) * S, (cy - p.y) * S, -depth3D * 0.5)
+      );
+      const ringB = sampled.map(
+        (p) => new THREE.Vector3((p.x - cx) * S, (cy - p.y) * S, depth3D * 0.5)
+      );
+      root.add(buildLoftedQuadRing(ringA, ringB, outerMat, innerMat, edgeMat, wireframe));
+
+      if (showSeamsAndFlanges && scaled.bendLines.length > 0) {
+        const bendPts: number[] = [];
+        for (const bl of scaled.bendLines) {
+          bendPts.push(
+            (bl.p1.x - cx) * S,
+            (cy - bl.p1.y) * S,
+            depth3D * 0.5 + 0.003,
+            (bl.p2.x - cx) * S,
+            (cy - bl.p2.y) * S,
+            depth3D * 0.5 + 0.003
+          );
+        }
+        const bGeo = new THREE.BufferGeometry();
+        bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bendPts, 3));
+        root.add(new THREE.LineSegments(bGeo, new THREE.LineBasicMaterial({ color: 0xd97706 })));
+      }
+    } else {
+      root.add(
+        buildHollowRectTube(
+          W1,
+          D1,
+          depth3D,
+          hasFlange ? 35 : 0,
+          outerMat,
+          innerMat,
+          flangeMat,
+          edgeMat,
+          wireframe
+        )
+      );
+    }
   }
 
   // Center entire generated geometry cleanly around origin (0, 0, 0)
@@ -639,6 +690,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
   compact = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [viewLayout, setViewLayout] = useState<'quad' | '3d'>('quad');
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [showSeams, setShowSeams] = useState<boolean>(true);
   const [showGrid, setShowGrid] = useState<boolean>(true);
@@ -864,6 +916,10 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
   }
 
   const ft = normalizeFittingType(item.fittingType);
+  const displayTitle =
+    ft === 'Custom DXF' && item.customData?.name
+      ? `${ft} (${item.customData.name})`
+      : ft;
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col">
@@ -873,7 +929,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
           <Box className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-              3D Geometry Preview — #{item.itemNo} {ft}
+              Geometry Preview — #{item.itemNo} {displayTitle}
             </div>
             <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
               {item.tagSystem} · {item.gauge} · {item.flangeType}
@@ -882,6 +938,35 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* CAMduct 4-View vs Full 3D Toggle */}
+          <div className="inline-flex items-center p-0.5 rounded bg-slate-200/80 dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewLayout('quad')}
+              title="Autodesk CAMduct 4-section quad viewport"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                viewLayout === 'quad'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Columns2 className="w-3 h-3" />
+              4-View
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewLayout('3d')}
+              title="Expand Isometric 3D viewport"
+              className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                viewLayout === '3d'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              3D
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setWireframe((w) => !w)}
@@ -931,49 +1016,117 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
         </div>
       </div>
 
-      {/* Interactive WebGL Viewport + Non-Blocking CAD Spec HUD */}
-      <div className={`relative bg-[#eaf0f7] ${compact ? 'h-64' : 'h-80'}`}>
-        <div
-          ref={containerRef}
-          className="w-full h-full cursor-grab active:cursor-grabbing"
-          aria-label="Interactive 3D ductwork viewport"
-        />
+      {/* 4-Section CAMduct Quad Grid (keeps 3D canvas always mounted for smooth toggle) */}
+      <div
+        className={
+          viewLayout === 'quad'
+            ? `grid grid-cols-1 md:grid-cols-2 grid-rows-2 gap-px bg-slate-300 dark:bg-slate-700 ${
+                compact ? 'h-[380px]' : 'h-[470px]'
+              }`
+            : `relative bg-[#eaf0f7] ${compact ? 'h-72' : 'h-96'}`
+        }
+      >
+        {/* Q1 Top-Left: TOP / PLAN Orthographic */}
+        <div className={viewLayout === 'quad' ? 'min-h-0 h-full overflow-hidden' : 'hidden'}>
+          <DuctOrthoViews item={item} settings={settings} view="top" showSeams={showSeams} />
+        </div>
 
-        {/* Top-Left Dimension Readout HUD */}
-        <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 bg-white/90 border border-slate-300 rounded px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-slate-800 shadow-xs space-y-0.5">
-          <div>
-            Inlet:{' '}
-            <span className="text-blue-700 font-semibold">
-              {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
-            </span>
+        {/* Q2 Top-Right (or Full in 3D mode): Interactive 3D Isometric WebGL */}
+        <div
+          className={`relative bg-[#eaf0f7] ${
+            viewLayout === 'quad' ? 'min-h-0 h-full overflow-hidden' : 'w-full h-full'
+          }`}
+        >
+          <div className="pointer-events-none absolute top-1.5 left-2 z-10 px-1.5 py-0.5 rounded bg-white/90 border border-slate-300 text-[10px] font-mono font-semibold text-slate-700 tracking-wide">
+            ISOMETRIC 3D
           </div>
+
+          <div
+            ref={containerRef}
+            className="w-full h-full cursor-grab active:cursor-grabbing"
+            aria-label="Interactive 3D ductwork viewport"
+          />
+
+          {/* Compact HUD (Only expanded in 3D-only mode to keep 4-view clean) */}
+          {viewLayout === '3d' && (
+            <div className="pointer-events-none absolute top-8 left-2 z-10 bg-white/90 border border-slate-300 rounded px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-slate-800 shadow-xs space-y-0.5">
+              <div>
+                Inlet:{' '}
+                <span className="text-blue-700 font-semibold">
+                  {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
+                </span>
+              </div>
+              {specEntry?.usesSecondDim && (
+                <div>
+                  Outlet:{' '}
+                  <span className="text-emerald-700 font-semibold">
+                    {specEntry.isRoundSecondary
+                      ? `Ø${item.width2 || item.width1}`
+                      : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
+                    mm
+                  </span>
+                </div>
+              )}
+              <div>
+                {specEntry?.lenLabel ?? 'Length'}:{' '}
+                <span className="text-slate-900 font-semibold">{item.lengthOrRadius} mm</span>
+                {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
+              </div>
+              {itemSummary?.foldSummaryLabel && (
+                <div className="text-amber-700 font-medium">
+                  {itemSummary.foldSummaryLabel}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pointer-events-none absolute bottom-1.5 right-2 z-10 bg-white/85 border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-mono text-slate-600 shadow-xs">
+            Drag rotate · Scroll zoom · Right-drag pan
+          </div>
+        </div>
+
+        {/* Q3 Bottom-Left: FRONT / END Orthographic */}
+        <div className={viewLayout === 'quad' ? 'min-h-0 h-full overflow-hidden' : 'hidden'}>
+          <DuctOrthoViews item={item} settings={settings} view="front" showSeams={showSeams} />
+        </div>
+
+        {/* Q4 Bottom-Right: SIDE / ELEVATION Orthographic */}
+        <div className={viewLayout === 'quad' ? 'min-h-0 h-full overflow-hidden' : 'hidden'}>
+          <DuctOrthoViews item={item} settings={settings} view="side" showSeams={showSeams} />
+        </div>
+      </div>
+
+      {/* Dimension Summary Strip below Quad Viewport */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+        <div className="flex flex-wrap items-center gap-3">
+          <span>
+            Inlet:{' '}
+            <strong className="text-blue-700 dark:text-blue-400">
+              {specEntry?.isRoundPrimary ? `Ø${item.width1}` : `${item.width1}×${item.depth1}`} mm
+            </strong>
+          </span>
           {specEntry?.usesSecondDim && (
-            <div>
+            <span>
               Outlet:{' '}
-              <span className="text-emerald-700 font-semibold">
+              <strong className="text-emerald-700 dark:text-emerald-400">
                 {specEntry.isRoundSecondary
                   ? `Ø${item.width2 || item.width1}`
                   : `${item.width2 || item.width1}×${item.depth2 || item.depth1}`}{' '}
                 mm
-              </span>
-            </div>
+              </strong>
+            </span>
           )}
-          <div>
+          <span>
             {specEntry?.lenLabel ?? 'Length'}:{' '}
-            <span className="text-slate-900 font-semibold">{item.lengthOrRadius} mm</span>
+            <strong className="text-slate-900 dark:text-slate-100">{item.lengthOrRadius} mm</strong>
             {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
-          </div>
-          {itemSummary?.foldSummaryLabel && (
-            <div className="text-amber-700 font-medium">
-              {itemSummary.foldSummaryLabel}
-            </div>
-          )}
+          </span>
         </div>
-
-        {/* Bottom-Right Orbit Help */}
-        <div className="pointer-events-none absolute bottom-2 right-2.5 z-10 bg-white/85 border border-slate-300 rounded px-2 py-1 text-[10px] font-mono text-slate-600 shadow-xs">
-          Drag to rotate · Scroll to zoom · Right-drag to pan
-        </div>
+        {itemSummary?.foldSummaryLabel && (
+          <span className="text-amber-700 dark:text-amber-400 font-medium truncate">
+            {itemSummary.foldSummaryLabel}
+          </span>
+        )}
       </div>
     </div>
   );

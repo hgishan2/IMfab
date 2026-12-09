@@ -8,7 +8,7 @@ export type WorkflowTab =
   | 'quotation'
   | 'settings';
 
-export type FittingCategory = 'rectangular' | 'round';
+export type FittingCategory = 'rectangular' | 'round' | 'custom';
 
 export type FoldLayoutMode =
   | 'auto'
@@ -35,7 +35,9 @@ export type FittingType =
   | 'Round Reducer'
   | 'Round Tee / Lateral'
   | 'Round Saddle Tap'
-  | 'Round End Cap';
+  | 'Round End Cap'
+  // Custom DXF Library Geometry
+  | 'Custom DXF';
 
 export type FlangeType = string;
 
@@ -109,6 +111,30 @@ export interface FabricationSettings {
   fittingDefaults: FittingGeometryDefaults;
 }
 
+export interface CustomDuctSnapshot {
+  templateId?: string;
+  name: string;
+  outerContour: Point2D[];
+  bendLines: BendLine[];
+  bboxWidth: number;
+  bboxHeight: number;
+}
+
+export interface CustomDuctTemplate {
+  id: string;
+  name: string;
+  sourceFileName: string;
+  outerContour: Point2D[];
+  bendLines: BendLine[];
+  bboxWidth: number;
+  bboxHeight: number;
+  defaultDepthMm: number;
+  defaultFlangeType: FlangeType;
+  defaultGauge: GaugeType;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface DuctItem {
   id: string;
   itemNo: number;
@@ -127,6 +153,7 @@ export interface DuctItem {
   offsetDirection?: 'horizontal' | 'vertical';
   goreCount?: number;
   notes?: string;
+  customData?: CustomDuctSnapshot;
 }
 
 export interface Point2D {
@@ -194,7 +221,7 @@ export interface NestedPartInstance {
   part: FlatPatternPart;
   x: number;
   y: number;
-  rotationDeg: 0 | 90 | 180 | 270;
+  rotationDeg: number;
   placedWidth: number;
   placedHeight: number;
   transformedContour: Point2D[];
@@ -227,7 +254,7 @@ export interface ManualPlacementEntry {
   sheetGauge: GaugeType | 'MIXED';
   x: number;
   y: number;
-  rotationDeg: 0 | 90 | 180 | 270;
+  rotationDeg: number;
 }
 
 export interface ManualNestLayout {
@@ -297,4 +324,5 @@ export interface WorkspaceBackupPayload {
   interfaceMode: InterfaceMode;
   isDark?: boolean;
   jobs: SavedJobRecord[];
+  customLibrary?: CustomDuctTemplate[];
 }

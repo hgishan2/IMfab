@@ -17,6 +17,7 @@ import {
   isRoundFittingType,
   normalizeFittingType,
 } from './constants';
+import { scaleCustomPartGeometry } from './customLibrary';
 
 /**
  * Shoelace formula for exact 2D polygon area in mm^2
@@ -1966,6 +1967,66 @@ function unfoldRoundEndCap(item: DuctItem, settings: FabricationSettings): FlatP
 }
 
 /**
+ * 16. Custom DXF Library Part -> Uses uploaded DXF contour + bend marks scaled to W1×D1
+ */
+function unfoldCustomDxf(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
+  const W = Math.max(50, item.width1 || 400);
+  const H = Math.max(50, item.depth1 || 300);
+
+  if (item.customData && item.customData.outerContour.length >= 3) {
+    const scaled = scaleCustomPartGeometry(item.customData, W, H);
+    const bendCount = scaled.bendLines.filter((b) => b.kind === 'bend').length;
+    return [
+      buildPart(item, settings, {
+        partSuffix: 'custom-dxf',
+        partName: item.customData.name || 'Custom DXF Part',
+        foldCount: bendCount,
+        foldTypeLabel:
+          bendCount > 0 ? `Custom DXF (${bendCount} bends)` : 'Custom DXF Profile',
+        outerContour: scaled.outerContour,
+        bendLines: scaled.bendLines,
+        dimensions: [
+          {
+            id: 'cdxf-w',
+            p1: { x: 0, y: scaled.bboxHeight },
+            p2: { x: scaled.bboxWidth, y: scaled.bboxHeight },
+            label: `W ${Math.round(scaled.bboxWidth)} mm`,
+            offset: 38,
+          },
+          {
+            id: 'cdxf-h',
+            p1: { x: scaled.bboxWidth, y: 0 },
+            p2: { x: scaled.bboxWidth, y: scaled.bboxHeight },
+            label: `H ${Math.round(scaled.bboxHeight)} mm`,
+            offset: 42,
+          },
+        ],
+        quantityPerFitting: 1,
+      }),
+    ];
+  }
+
+  // Fallback rectangle if Custom DXF row was added without template contour
+  const { outer, net } = makeNotchedRectContour(W, H, 0, 0, 0, 0);
+  return [
+    buildPart(item, settings, {
+      partSuffix: 'custom-dxf',
+      partName: 'Custom DXF Blank',
+      foldCount: 0,
+      foldTypeLabel: 'Custom DXF Profile',
+      outerContour: outer,
+      netContour: net,
+      bendLines: [],
+      dimensions: [
+        { id: 'cdxf-fw', p1: { x: 0, y: H }, p2: { x: W, y: H }, label: `W ${W} mm`, offset: 36 },
+        { id: 'cdxf-fh', p1: { x: W, y: 0 }, p2: { x: W, y: H }, label: `H ${H} mm`, offset: 40 },
+      ],
+      quantityPerFitting: 1,
+    }),
+  ];
+}
+
+/**
  * Master dispatcher: unfolds any DuctItem into its 2D FlatPatternPart list
  */
 export function unfoldDuctItem(
@@ -2005,6 +2066,8 @@ export function unfoldDuctItem(
       return unfoldRoundSaddleTap(item, settings);
     case 'Round End Cap':
       return unfoldRoundEndCap(item, settings);
+    case 'Custom DXF':
+      return unfoldCustomDxf(item, settings);
     default:
       return unfoldStraightDuct(item, settings);
   }
@@ -2047,7 +2110,9 @@ export function computeItemCorners(
 
   const cornersPerEnd = getFlangeCornersPerEnd(item.flangeType, settings);
   const endsPerJoint =
-    ft === 'End Cap' || ft === 'Square-to-Round' || ft === 'Branch / Shoe' ? 1 : 2;
+    ft === 'End Cap' || ft === 'Square-to-Round' || ft === 'Branch / Shoe' || ft === 'Custom DXF'
+      ? 1
+      : 2;
 
   let jointsCount = 1;
   if (ft === 'Straight Duct') {

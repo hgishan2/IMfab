@@ -305,6 +305,23 @@ export const FITTING_CATALOG: FittingCatalogEntry[] = [
     angleLabel: 'Angle',
     defaultPatch: { width1: 315, depth1: 315, width2: 315, depth2: 315, lengthOrRadius: 40, angle: 0 },
   },
+  {
+    type: 'Custom DXF',
+    category: 'custom',
+    shortLabel: 'Custom DXF Library Part',
+    description: 'User-uploaded DXF contour and bend marks with scalable W×H and 3D depth.',
+    isRoundPrimary: false,
+    isRoundSecondary: false,
+    usesSecondDim: false,
+    usesAngle: false,
+    w1Label: 'Width (W)',
+    d1Label: 'Height (H)',
+    w2Label: 'W2',
+    d2Label: 'D2',
+    lenLabel: '3D Depth',
+    angleLabel: 'Angle',
+    defaultPatch: { width1: 400, depth1: 300, width2: 400, depth2: 300, lengthOrRadius: 200, angle: 0 },
+  },
 ];
 
 export const FITTING_TYPES: FittingType[] = FITTING_CATALOG.map((c) => c.type);
@@ -315,6 +332,10 @@ export const RECTANGULAR_FITTING_TYPES: FittingType[] = FITTING_CATALOG.filter(
 
 export const ROUND_FITTING_TYPES: FittingType[] = FITTING_CATALOG.filter(
   (c) => c.category === 'round'
+).map((c) => c.type);
+
+export const CUSTOM_FITTING_TYPES: FittingType[] = FITTING_CATALOG.filter(
+  (c) => c.category === 'custom'
 ).map((c) => c.type);
 
 export function normalizeFittingType(raw?: string): FittingType {

@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  CustomDuctTemplate,
   DuctItem,
   FabricationSettings,
   FittingType,
@@ -38,12 +39,15 @@ import { summarizeDuctItem } from './lib/unfolding';
 import { triggerFileDownload } from './lib/exporters';
 import {
   createWorkspaceBackup,
+  deleteCustomTemplateFromIdb,
   deleteJobFromIdb,
   getInitialLocalSnapshot,
   LEGACY_STORAGE_KEYS,
   loadWorkspaceFromIdb,
   parseWorkspaceBackup,
+  replaceAllCustomLibraryInIdb,
   replaceAllJobsInIdb,
+  saveCustomTemplateToIdb,
   saveJobToIdb,
   saveWorkspaceMetaToIdb,
 } from './lib/storage';
@@ -79,6 +83,7 @@ export default function App() {
   const [manualNestLayout, setManualNestLayout] = useState<ManualNestLayout | null>(
     initialSnapshot.job.manualNestLayout ?? null
   );
+  const [customLibrary, setCustomLibrary] = useState<CustomDuctTemplate[]>([]);
   const [idbReady, setIdbReady] = useState<boolean>(false);
   const [backupNotice, setBackupNotice] = useState<{
     type: 'ok' | 'err';
@@ -96,6 +101,7 @@ export default function App() {
       .then((hydrated) => {
         if (!active) return;
         setJobs(hydrated.jobs);
+        setCustomLibrary(hydrated.customLibrary);
         setActiveJobId(hydrated.activeJobId);
         setInterfaceMode(hydrated.interfaceMode);
         setIsDark(hydrated.isDark);
@@ -268,7 +274,8 @@ export default function App() {
       mergedJobs,
       activeJobId,
       interfaceMode,
-      isDark
+      isDark,
+      customLibrary
     );
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(
@@ -278,7 +285,7 @@ export default function App() {
     );
     setBackupNotice({
       type: 'ok',
-      text: `Exported ${mergedJobs.length} job(s), guidelines & nesting config.`,
+      text: `Exported ${mergedJobs.length} job(s)${customLibrary.length > 0 ? `, ${customLibrary.length} custom DXF part(s)` : ''}, guidelines & nesting config.`,
     });
   };
 
@@ -304,6 +311,10 @@ export default function App() {
         interfaceMode: nextMode,
         isDark: nextDark,
       });
+      if (restored.customLibrary) {
+        setCustomLibrary(restored.customLibrary);
+        await replaceAllCustomLibraryInIdb(restored.customLibrary);
+      }
 
       const activeJob =
         restored.jobs.find((j) => j.id === nextActiveId) ?? restored.jobs[0];
@@ -318,7 +329,7 @@ export default function App() {
       setIsDark(nextDark);
       setBackupNotice({
         type: 'ok',
-        text: `Restored ${restored.jobs.length} job(s) into IndexedDB.`,
+        text: `Restored ${restored.jobs.length} job(s)${restored.customLibrary ? ` & ${restored.customLibrary.length} custom DXF template(s)` : ''} into IndexedDB.`,
       });
     } catch (err) {
       setBackupNotice({
@@ -385,8 +396,62 @@ export default function App() {
     setManualNestLayout(null);
   };
 
+  const handleSaveCustomTemplate = (
+    tplInput: Omit<CustomDuctTemplate, 'id' | 'createdAt'>
+  ): CustomDuctTemplate => {
+    const saved: CustomDuctTemplate = {
+      ...tplInput,
+      id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setCustomLibrary((prev) => [saved, ...prev]);
+    void saveCustomTemplateToIdb(saved);
+    return saved;
+  };
+
+  const handleDeleteCustomTemplate = (templateId: string) => {
+    setCustomLibrary((prev) => prev.filter((t) => t.id !== templateId));
+    void deleteCustomTemplateFromIdb(templateId);
+  };
+
+  const handleAddCustomTemplateItem = (tpl: CustomDuctTemplate, qty = 1) => {
+    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const w = Math.max(40, Math.round(tpl.bboxWidth));
+    const h = Math.max(40, Math.round(tpl.bboxHeight));
+    const nextItem: DuctItem = {
+      id: `item-${Date.now()}`,
+      itemNo: maxNo + 1,
+      tagSystem: tpl.name.slice(0, 26) || 'Custom DXF',
+      fittingType: 'Custom DXF',
+      width1: w,
+      depth1: h,
+      width2: w,
+      depth2: h,
+      lengthOrRadius: Math.max(25, tpl.defaultDepthMm || 300),
+      angle: 0,
+      flangeType: tpl.defaultFlangeType || settings.defaultFlangeType,
+      gauge: tpl.defaultGauge || settings.defaultGauge,
+      quantity: Math.max(1, qty),
+      notes: tpl.notes,
+      customData: {
+        templateId: tpl.id,
+        name: tpl.name,
+        outerContour: tpl.outerContour,
+        bendLines: tpl.bendLines,
+        bboxWidth: tpl.bboxWidth,
+        bboxHeight: tpl.bboxHeight,
+      },
+    };
+    setItems((prev) => [...prev, nextItem]);
+    setSelectedItemId(nextItem.id);
+  };
+
   const handleAddBlankItem = (presetType?: FittingType) => {
     const targetType = presetType ?? 'Straight Duct';
+    if (targetType === 'Custom DXF' && customLibrary.length > 0) {
+      handleAddCustomTemplateItem(customLibrary[0], 1);
+      return;
+    }
     const catalog = getFittingCatalogEntry(targetType);
     const dp = catalog.defaultPatch;
     const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
@@ -691,11 +756,15 @@ export default function App() {
             settings={settings}
             selectedItemId={selectedItemId}
             simpleMode={isSimple}
+            customLibrary={customLibrary}
             onSelectItem={setSelectedItemId}
             onAddItem={handleAddBlankItem}
             onDuplicateItem={handleDuplicateItem}
             onUpdateItem={handleUpdateItem}
             onDeleteItem={handleDeleteItem}
+            onSaveCustomTemplate={handleSaveCustomTemplate}
+            onDeleteCustomTemplate={handleDeleteCustomTemplate}
+            onAddCustomTemplateItem={handleAddCustomTemplateItem}
             onGoToNesting={() => setActiveTab('nesting')}
           />
         )}

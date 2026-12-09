@@ -55,13 +55,18 @@ const SYSTEM_PALETTE = [
 ];
 
 interface DragPartState {
+  mode: 'move' | 'rotate';
   sheetId: string;
   instanceId: string;
   startMouseMm: { x: number; y: number };
   startPartX: number;
   startPartY: number;
+  startRotDeg: number;
+  centerMm: { x: number; y: number };
+  startPointerAngleRad: number;
   currentX: number;
   currentY: number;
+  currentRotDeg: number;
   moved: boolean;
 }
 
@@ -118,7 +123,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     );
   }, [visibleSheets, selectedSheetId]);
 
-  // Apply transient drag transform to activeSheet so contours/collisions render at 60fps before committing
+  // Apply transient drag/rotate transform to activeSheet so contours/collisions render at 60fps before committing
   const previewActiveSheet = useMemo(() => {
     if (!activeSheet) return null;
     if (!dragPart || dragPart.sheetId !== activeSheet.sheetId) return activeSheet;
@@ -131,7 +136,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
               inst.instanceId,
               dragPart.currentX,
               dragPart.currentY,
-              inst.rotationDeg
+              dragPart.mode === 'rotate' ? dragPart.currentRotDeg : inst.rotationDeg
             )
           : inst
       ),
@@ -248,16 +253,17 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     instanceId: string,
     nextX: number,
     nextY: number,
-    nextRot: 0 | 90 | 180 | 270
+    nextRot: number
   ) => {
     if (!onCommitManualSheets) return;
+    const normalizedRot = Number((((nextRot % 360) + 360) % 360).toFixed(1));
     const nextSheets = nesting.sheets.map((sh) => {
       if (sh.sheetId !== sheetId) return sh;
       return {
         ...sh,
         parts: sh.parts.map((inst) =>
           inst.instanceId === instanceId
-            ? transformPlacedInstance(inst.part, inst.instanceId, nextX, nextY, nextRot)
+            ? transformPlacedInstance(inst.part, inst.instanceId, nextX, nextY, normalizedRot)
             : inst
         ),
       };
@@ -265,14 +271,9 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     onCommitManualSheets(nextSheets);
   };
 
-  const handleRotateSelected = (deltaDeg: -90 | 90 | 180) => {
+  const applyAngleAroundCenter = (targetDeg: number) => {
     if (!activeSheet || !selectedPart) return;
-    const nextRot = (((selectedPart.rotationDeg + deltaDeg) % 360 + 360) % 360) as
-      | 0
-      | 90
-      | 180
-      | 270;
-    // Keep center anchored when rotating so part doesn't jump awkwardly
+    const nextRot = Number((((targetDeg % 360) + 360) % 360).toFixed(1));
     const oldCx = selectedPart.x + selectedPart.placedWidth / 2;
     const oldCy = selectedPart.y + selectedPart.placedHeight / 2;
     const rotated = transformPlacedInstance(
@@ -304,6 +305,11 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
       clampedY,
       nextRot
     );
+  };
+
+  const handleRotateSelected = (deltaDeg: number) => {
+    if (!selectedPart) return;
+    applyAngleAroundCenter(selectedPart.rotationDeg + deltaDeg);
   };
 
   const handleMoveSelectedToSheet = (targetValue: string) => {
@@ -428,7 +434,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     pts.map((p) => `${p.x},${p.y}`).join(' ');
 
   const renderSheetSvg = (sheet: NestedSheet, interactive: boolean) => {
-    const pad = 55;
+    const pad = interactive ? 78 : 55;
     const baseW = sheet.sheetLengthMm + pad * 2;
     const baseH = sheet.sheetWidthMm + pad * 2;
     const curZoom = interactive ? zoom : 1;
@@ -451,7 +457,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
               dragPart.instanceId,
               dragPart.currentX,
               dragPart.currentY,
-              orig.rotationDeg
+              dragPart.mode === 'rotate' ? dragPart.currentRotDeg : orig.rotationDeg
             );
           }
         }
@@ -480,10 +486,55 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 if (dragPart && activeSheet) {
                   const mmPt = clientToSvgMm(e.clientX, e.clientY);
                   if (!mmPt) return;
-                  const rawX = dragPart.startPartX + (mmPt.x - dragPart.startMouseMm.x);
-                  const rawY = dragPart.startPartY + (mmPt.y - dragPart.startMouseMm.y);
                   const orig = activeSheet.parts.find((p) => p.instanceId === dragPart.instanceId);
                   if (!orig) return;
+
+                  if (dragPart.mode === 'rotate') {
+                    const pointerAngleNow = Math.atan2(
+                      mmPt.y - dragPart.centerMm.y,
+                      mmPt.x - dragPart.centerMm.x
+                    );
+                    let deltaRad = pointerAngleNow - dragPart.startPointerAngleRad;
+                    while (deltaRad > Math.PI) deltaRad -= Math.PI * 2;
+                    while (deltaRad < -Math.PI) deltaRad += Math.PI * 2;
+                    const deltaMouseDeg = (deltaRad * 180) / Math.PI;
+                    // Moving clockwise in Y-down screen space decreases CCW CAD angle so part visually tracks pointer 1:1
+                    const rawDeg = dragPart.startRotDeg - deltaMouseDeg;
+                    const snappedDeg = e.shiftKey
+                      ? Math.round(rawDeg / 15) * 15
+                      : Math.round(rawDeg * 2) / 2;
+                    const nextRotDeg = Number((((snappedDeg % 360) + 360) % 360).toFixed(1));
+                    const rotatedPreview = transformPlacedInstance(
+                      orig.part,
+                      orig.instanceId,
+                      orig.x,
+                      orig.y,
+                      nextRotDeg
+                    );
+                    const nextX = Number(
+                      (dragPart.centerMm.x - rotatedPreview.placedWidth / 2).toFixed(1)
+                    );
+                    const nextY = Number(
+                      (dragPart.centerMm.y - rotatedPreview.placedHeight / 2).toFixed(1)
+                    );
+                    const moved =
+                      dragPart.moved || Math.abs(nextRotDeg - dragPart.startRotDeg) >= 0.5;
+                    setDragPart((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            currentX: nextX,
+                            currentY: nextY,
+                            currentRotDeg: nextRotDeg,
+                            moved,
+                          }
+                        : null
+                    );
+                    return;
+                  }
+
+                  const rawX = dragPart.startPartX + (mmPt.x - dragPart.startMouseMm.x);
+                  const rawY = dragPart.startPartY + (mmPt.y - dragPart.startMouseMm.y);
                   const snapped = e.shiftKey
                     ? { x: Number(rawX.toFixed(1)), y: Number(rawY.toFixed(1)) }
                     : snapDragCoordinates(rawX, rawY, orig, activeSheet);
@@ -635,13 +686,18 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                         const mmPt = clientToSvgMm(e.clientX, e.clientY);
                         if (mmPt) {
                           setDragPart({
+                            mode: 'move',
                             sheetId: sheet.sheetId,
                             instanceId: inst.instanceId,
                             startMouseMm: mmPt,
                             startPartX: inst.x,
                             startPartY: inst.y,
+                            startRotDeg: inst.rotationDeg,
+                            centerMm: { x: cx, y: cy },
+                            startPointerAngleRad: 0,
                             currentX: inst.x,
                             currentY: inst.y,
+                            currentRotDeg: inst.rotationDeg,
                             moved: false,
                           });
                         }
@@ -729,6 +785,137 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
             </g>
           );
         })}
+
+        {/* Free Mouse Rotation Knob Overlay for Selected Part (Single-Sheet Interactive Mode) */}
+        {interactive &&
+          onCommitManualSheets &&
+          (() => {
+            const sel = sheet.parts.find((p) => p.instanceId === selectedInstanceId);
+            if (!sel) return null;
+            const cx = sel.x + sel.placedWidth / 2;
+            const cy = sel.y + sel.placedHeight / 2;
+            const stemLen = Math.max(44, Math.min(80, sheet.sheetWidthMm * 0.048));
+            const placeBelow = sel.y < stemLen + 12;
+            const edgeAnchorY = placeBelow ? sel.y + sel.placedHeight + 4 : sel.y - 4;
+            const knobX = cx;
+            const knobY = placeBelow ? edgeAnchorY + stemLen : edgeAnchorY - stemLen;
+            const knobR = Math.max(13, Math.min(18, sheet.sheetWidthMm * 0.012));
+            const isRotatingThis =
+              dragPart?.mode === 'rotate' && dragPart.instanceId === sel.instanceId;
+
+            return (
+              <g>
+                {/* Radial pivot reference while rotating */}
+                {isRotatingThis && (
+                  <g className="pointer-events-none">
+                    <circle cx={cx} cy={cy} r={6} fill="#facc15" opacity={0.9} />
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={Math.hypot(knobX - cx, knobY - cy)}
+                      fill="none"
+                      stroke="#facc15"
+                      strokeOpacity={0.35}
+                      strokeWidth={1.6}
+                      strokeDasharray="6 6"
+                    />
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={knobX}
+                      y2={knobY}
+                      stroke="#facc15"
+                      strokeOpacity={0.55}
+                      strokeWidth={1.5}
+                      strokeDasharray="5 5"
+                    />
+                  </g>
+                )}
+
+                <line
+                  x1={cx}
+                  y1={edgeAnchorY}
+                  x2={knobX}
+                  y2={knobY}
+                  stroke="#facc15"
+                  strokeWidth={2.2}
+                  strokeDasharray="4 4"
+                  className="pointer-events-none"
+                />
+
+                {/* Grab Knob */}
+                <g
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    const mmPt = clientToSvgMm(e.clientX, e.clientY);
+                    if (!mmPt) return;
+                    const startPtrRad = Math.atan2(mmPt.y - cy, mmPt.x - cx);
+                    setDragPart({
+                      mode: 'rotate',
+                      sheetId: sheet.sheetId,
+                      instanceId: sel.instanceId,
+                      startMouseMm: mmPt,
+                      startPartX: sel.x,
+                      startPartY: sel.y,
+                      startRotDeg: sel.rotationDeg,
+                      centerMm: { x: cx, y: cy },
+                      startPointerAngleRad: startPtrRad,
+                      currentX: sel.x,
+                      currentY: sel.y,
+                      currentRotDeg: sel.rotationDeg,
+                      moved: false,
+                    });
+                  }}
+                  className={isRotatingThis ? 'cursor-grabbing' : 'cursor-grab'}
+                >
+                  <circle cx={knobX} cy={knobY} r={knobR + 8} fill="transparent" />
+                  <circle
+                    cx={knobX}
+                    cy={knobY}
+                    r={knobR}
+                    fill={isRotatingThis ? '#fef08a' : '#facc15'}
+                    stroke="#0f172a"
+                    strokeWidth={2.5}
+                  />
+                  {/* Curved rotation arrow icon inside knob */}
+                  <path
+                    d={`M ${knobX - knobR * 0.42} ${knobY} A ${knobR * 0.44} ${knobR * 0.44} 0 1 1 ${knobX + knobR * 0.25} ${knobY + knobR * 0.36}`}
+                    fill="none"
+                    stroke="#0f172a"
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                  />
+                </g>
+
+                {isRotatingThis && (
+                  <g className="pointer-events-none">
+                    <rect
+                      x={knobX + knobR + 8}
+                      y={knobY - 14}
+                      width={136}
+                      height={26}
+                      rx={4}
+                      fill="#0f172a"
+                      stroke="#facc15"
+                      strokeWidth={1.6}
+                    />
+                    <text
+                      x={knobX + knobR + 76}
+                      y={knobY + 1}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fill="#fef08a"
+                      fontSize={16}
+                      fontFamily="JetBrains Mono"
+                      fontWeight="700"
+                    >
+                      {sel.rotationDeg}° (Shift 15°)
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })()}
       </svg>
     );
   };
@@ -1300,7 +1487,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Rotation Buttons */}
+                  {/* Rotation Buttons + Free Angle Readout */}
                   <div className="inline-flex items-center rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
                     <button
                       type="button"
@@ -1327,6 +1514,17 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                     >
                       180°
                     </button>
+                    <div className="inline-flex items-center border-l border-slate-200 dark:border-slate-700 px-1.5 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums">
+                      <input
+                        type="number"
+                        step={0.5}
+                        aria-label="Selected part rotation degrees"
+                        value={selectedPart.rotationDeg}
+                        onChange={(e) => applyAngleAroundCenter(Number(e.target.value) || 0)}
+                        className="w-12 py-1 text-right bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
+                      />
+                      <span className="text-slate-400 pl-0.5">°</span>
+                    </div>
                   </div>
 
                   {/* Direct X / Y coordinate inputs */}
@@ -1438,7 +1636,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       </span>
                     </div>
                     <span className="text-slate-400">
-                      Drag part to move (Shift = free) · R = rotate · Arrows = nudge
+                      Drag part to move (Shift = free) · Drag yellow knob to freely rotate (Shift = 15°) · R = 90° · Arrows = nudge
                     </span>
                   </div>
                 </div>
