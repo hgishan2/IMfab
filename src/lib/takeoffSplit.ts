@@ -29,7 +29,8 @@ export interface SplitResultPreview {
  */
 export function previewMaxLengthSplit(
   row: Pick<ExtractedTakeoffRow, 'fittingType' | 'lengthOrRadius' | 'quantity'>,
-  maxDuctLengthMm: number
+  maxDuctLengthMm: number,
+  autoSplit = true
 ): SplitResultPreview {
   const qty = Math.max(1, row.quantity);
   const len = Math.max(50, row.lengthOrRadius);
@@ -37,6 +38,7 @@ export function previewMaxLengthSplit(
   const normalized = normalizeFittingType(row.fittingType);
 
   if (
+    !autoSplit ||
     (normalized !== 'Straight Duct' && normalized !== 'Round Straight') ||
     len <= maxLen
   ) {
@@ -82,6 +84,10 @@ export function expandTakeoffRowsToDuctItems(
   settings: FabricationSettings
 ): Omit<DuctItem, 'id' | 'itemNo'>[] {
   const out: Omit<DuctItem, 'id' | 'itemNo'>[] = [];
+  const autoSplit = settings.fittingDefaults?.autoSplitTakeoffRuns ?? true;
+  const fallbackTag = settings.fittingDefaults?.defaultTagPrefix?.trim() || 'SA-01';
+  const defaultFold = settings.defaultFoldLayoutMode ?? 'auto';
+  const defaultGores = settings.fittingDefaults?.defaultGoreCount ?? 5;
 
   for (const row of rows) {
     if (!row.selected) continue;
@@ -94,7 +100,8 @@ export function expandTakeoffRowsToDuctItems(
         lengthOrRadius: row.lengthOrRadius,
         quantity: row.quantity,
       },
-      settings.maxDuctLengthMm
+      settings.maxDuctLengthMm,
+      autoSplit
     );
 
     for (const piece of split.pieces) {
@@ -107,7 +114,7 @@ export function expandTakeoffRowsToDuctItems(
           : Math.max(50, Math.round(row.depth2 || d1));
 
       out.push({
-        tagSystem: row.tagSystem || 'SA-01',
+        tagSystem: row.tagSystem || fallbackTag,
         fittingType: validFitting,
         width1: w1,
         depth1: d1,
@@ -122,8 +129,8 @@ export function expandTakeoffRowsToDuctItems(
         flangeType: settings.defaultFlangeType,
         gauge: settings.defaultGauge,
         quantity: piece.quantity,
-        foldLayoutMode: validFitting === 'Straight Duct' ? 'auto' : undefined,
-        goreCount: validFitting === 'Round Elbow' ? 5 : undefined,
+        foldLayoutMode: validFitting === 'Straight Duct' ? defaultFold : undefined,
+        goreCount: validFitting === 'Round Elbow' ? defaultGores : undefined,
         notes: [row.notes, piece.note].filter(Boolean).join(' · '),
       });
     }

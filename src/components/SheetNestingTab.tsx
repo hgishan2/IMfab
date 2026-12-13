@@ -113,7 +113,9 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [hoveredPart, setHoveredPart] = useState<NestedPartInstance | null>(null);
-  const [viewMode, setViewMode] = useState<'single' | 'grid'>('grid');
+  const [viewMode, setViewMode] = useState<'single' | 'grid'>(() =>
+    settings.fittingDefaults?.defaultNestViewMode === 'single' ? 'single' : 'grid'
+  );
   const [actionNotice, setActionNotice] = useState<{
     type: 'warn' | 'info';
     text: string;
@@ -221,7 +223,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   ): { x: number; y: number } => {
     const margin = settings.sheetMarginMm;
     const kerf = settings.partKerfMm;
-    const tol = 6;
+    const tol = Math.max(0, settings.fittingDefaults?.manualSnapToleranceMm ?? 6);
     let x = rawX;
     let y = rawY;
 
@@ -1397,6 +1399,20 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 );
               })}
 
+              {/* Flange / Collar Slit Cuts */}
+              {(inst.transformedCutSegments ?? []).map((seg) => (
+                <line
+                  key={`${inst.instanceId}-${seg.id}`}
+                  x1={seg.p1.x}
+                  y1={seg.p1.y}
+                  x2={seg.p2.x}
+                  y2={seg.p2.y}
+                  stroke="#22d3ee"
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                />
+              ))}
+
               {/* Part Label & Rotation */}
               {labelFit > 65 && (
                 <text
@@ -2067,6 +2083,10 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3 h-0.5 bg-emerald-400 inline-block" />
                         Flange Fold
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-3 h-0.5 bg-cyan-400 inline-block" />
+                        Slit Cut
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3 h-0.5 bg-red-500 inline-block" />

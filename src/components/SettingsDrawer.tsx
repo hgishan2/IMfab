@@ -374,6 +374,36 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   className="w-4 h-4 accent-blue-600 rounded"
                 />
               </div>
+
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="slit-cuts-toggle"
+                  className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Auto Slit Cuts at Flange / Collar Folds
+                </label>
+                <input
+                  id="slit-cuts-toggle"
+                  type="checkbox"
+                  checked={settings.flangeCollarSlit?.enabled ?? true}
+                  onChange={(e) =>
+                    onChange({
+                      ...settings,
+                      flangeCollarSlit: {
+                        applyToFlanges: true,
+                        applyToCollars: true,
+                        style: 'single-cut',
+                        slotWidthMm: 4,
+                        depthOffsetMm: 0,
+                        shortenFoldMarkLine: true,
+                        ...settings.flangeCollarSlit,
+                        enabled: e.target.checked,
+                      },
+                    })
+                  }
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </div>
             </div>
           </section>
         </div>

@@ -366,12 +366,13 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
   };
 
   const addManualExtractedRow = () => {
+    const tagPrefix = settings.fittingDefaults?.defaultTagPrefix?.trim() || 'SA-01';
     setExtractedRows((prev) => [
       ...prev,
       {
         tempId: `ex-${Date.now()}`,
         selected: true,
-        tagSystem: 'SA-01',
+        tagSystem: tagPrefix,
         fittingType: 'Straight Duct',
         width1: 500,
         depth1: 300,
@@ -977,7 +978,11 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {extractedRows.map((row) => {
-                    const split = previewMaxLengthSplit(row, settings.maxDuctLengthMm);
+                    const split = previewMaxLengthSplit(
+                      row,
+                      settings.maxDuctLengthMm,
+                      settings.fittingDefaults?.autoSplitTakeoffRuns ?? true
+                    );
                     return (
                       <tr
                         key={row.tempId}

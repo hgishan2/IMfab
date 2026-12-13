@@ -211,7 +211,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
       }
     }
     if (entry.usesGoreCount && !row.goreCount) {
-      patch.goreCount = 5;
+      patch.goreCount = settings.fittingDefaults?.defaultGoreCount ?? 5;
     }
     if (entry.usesOffsetDir && !row.offsetDirection) {
       patch.offsetDirection = 'horizontal';
@@ -243,11 +243,603 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Editable Cutting List Table Container */}
+    <div className="space-y-4">
+      {/* 1. TOP OPERATIONAL BAR: Quick-Add Fittings, Item Library & Nesting Trigger */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* CAMduct Quick-Add Fitting Type Selector */}
+          <div className="inline-flex items-center rounded-md overflow-hidden border border-blue-600">
+            <select
+              aria-label="Select duct or fitting type to add"
+              value={addPresetValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__open_dxf_library__') {
+                  setLibraryModalOpen(true);
+                  return;
+                }
+                if (val === '__open_item_library__') {
+                  setItemCatalogOpen(true);
+                  return;
+                }
+                setAddPresetValue(val);
+              }}
+              className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none max-w-56"
+            >
+              <optgroup label="Rectangular & Transitions">
+                {RECTANGULAR_FITTING_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    {ft}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Round & Spiral Ductwork">
+                {ROUND_FITTING_TYPES.map((ft) => (
+                  <option key={ft} value={ft}>
+                    {ft}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Specialized Item Library">
+                {itemLibrary.map((libItem) => (
+                  <option key={libItem.id} value={`lib:${libItem.id}`}>
+                    {libItem.code} — {libItem.name}
+                  </option>
+                ))}
+                <option value="__open_item_library__">
+                  + Manage / Add Library Items...
+                </option>
+              </optgroup>
+              <optgroup label="Custom DXF Library">
+                {customLibrary.map((tpl) => (
+                  <option key={tpl.id} value={`custom:${tpl.id}`}>
+                    DXF: {tpl.name} ({Math.round(tpl.bboxWidth)}×{Math.round(tpl.bboxHeight)})
+                  </option>
+                ))}
+                <option value="__open_dxf_library__">
+                  + Upload / Manage DXF Library...
+                </option>
+              </optgroup>
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                if (addPresetValue.startsWith('lib:')) {
+                  const libId = addPresetValue.slice(4);
+                  const foundLib = itemLibrary.find((l) => l.id === libId);
+                  if (foundLib) {
+                    onAddLibraryItemToJob(foundLib);
+                  } else {
+                    setItemCatalogOpen(true);
+                  }
+                  return;
+                }
+                if (addPresetValue.startsWith('custom:')) {
+                  const tplId = addPresetValue.slice(7);
+                  const found = customLibrary.find((t) => t.id === tplId);
+                  if (found) {
+                    onAddCustomTemplateItem(found, 1);
+                  } else {
+                    setLibraryModalOpen(true);
+                  }
+                  return;
+                }
+                onAddItem(addPresetValue as FittingType);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Item
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setItemCatalogOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Item Library ({itemLibrary.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLibraryModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileCode2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>DXF Library ({customLibrary.length})</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onGoToNesting}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+        >
+          Run Sheet Nesting
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* 2. TOP WORKBENCH: 3D Geometry Preview + Active Parameter & Fold Editor */}
+      {selectedItem && selectedSpec && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7">
+            <Duct3DPreview item={selectedItem} settings={settings} />
+          </div>
+
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-4 flex flex-col justify-between space-y-4">
+            <div className="space-y-3.5">
+              {/* Item Title Header */}
+              <div className="border-b border-slate-200 dark:border-slate-800 pb-2.5 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="truncate">
+                    Item #{selectedItem.itemNo} —{' '}
+                    {selectedLibraryEntry
+                      ? `${selectedLibraryEntry.code}: ${selectedLibraryEntry.name}`
+                      : selectedItem.fittingType === 'Custom DXF' && selectedItem.customData?.name
+                        ? selectedItem.customData.name
+                        : selectedSpec.shortLabel}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {selectedLibraryEntry
+                    ? formatCategoryLabel(selectedLibraryEntry.category)
+                    : selectedSpec.description}
+                </p>
+              </div>
+
+              {inspectorTab === 'specs' ? (
+                <>
+                  {selectedLibraryEntry ? (
+                    <DynamicSpecFields
+                      item={selectedItem}
+                      libraryEntry={selectedLibraryEntry}
+                      settings={settings}
+                      onChangeSpecs={(nextSpecs, envPatch) =>
+                        onUpdateItem(selectedItem.id, {
+                          custom_specs: nextSpecs,
+                          ...envPatch,
+                        })
+                      }
+                      onChangeMaterial={(nextMaterial, inferredGauge) =>
+                        onUpdateItem(selectedItem.id, {
+                          material: nextMaterial,
+                          gauge: inferredGauge,
+                        })
+                      }
+                    />
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          {selectedSpec.w1Label} (mm)
+                        </label>
+                        <NumericInput
+                          min={25}
+                          max={5000}
+                          step={1}
+                          value={selectedItem.width1}
+                          onValueChange={(val) =>
+                            onUpdateItem(
+                              selectedItem.id,
+                              selectedSpec.isRoundPrimary ? { width1: val, depth1: val } : { width1: val }
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+
+                      {!selectedSpec.isRoundPrimary && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            {selectedSpec.d1Label} (mm)
+                          </label>
+                          <NumericInput
+                            min={25}
+                            max={5000}
+                            step={1}
+                            value={selectedItem.depth1}
+                            onValueChange={(val) =>
+                              onUpdateItem(selectedItem.id, { depth1: val })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+
+                      {selectedSpec.usesSecondDim && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            {selectedSpec.w2Label} (mm)
+                          </label>
+                          <NumericInput
+                            min={25}
+                            max={5000}
+                            step={1}
+                            value={selectedItem.width2}
+                            onValueChange={(val) =>
+                              onUpdateItem(
+                                selectedItem.id,
+                                selectedSpec.isRoundSecondary
+                                  ? { width2: val, depth2: val }
+                                  : { width2: val }
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+
+                      {selectedSpec.usesSecondDim && !selectedSpec.isRoundSecondary && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            {selectedSpec.d2Label} (mm)
+                          </label>
+                          <NumericInput
+                            min={25}
+                            max={5000}
+                            step={1}
+                            value={selectedItem.depth2}
+                            onValueChange={(val) =>
+                              onUpdateItem(selectedItem.id, { depth2: val })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                          {selectedSpec.lenLabel} (mm)
+                        </label>
+                        <NumericInput
+                          min={10}
+                          max={5000}
+                          step={1}
+                          value={selectedItem.lengthOrRadius}
+                          onValueChange={(val) =>
+                            onUpdateItem(selectedItem.id, { lengthOrRadius: val })
+                          }
+                          className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+
+                      {selectedSpec.usesOffsetDim && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            {selectedSpec.angleLabel}
+                          </label>
+                          <NumericInput
+                            min={0}
+                            max={5000}
+                            step={1}
+                            value={resolveOffsetDimensionMm(
+                              selectedItem,
+                              settings.fittingDefaults?.offsetDefaultMm ?? 250
+                            )}
+                            onValueChange={(val) =>
+                              onUpdateItem(selectedItem.id, { offsetMm: val, angle: 0 })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+
+                      {selectedSpec.usesAngle && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            {selectedSpec.angleLabel}
+                          </label>
+                          <NumericInput
+                            min={5}
+                            max={180}
+                            step={1}
+                            value={selectedItem.angle}
+                            onValueChange={(val) =>
+                              onUpdateItem(selectedItem.id, { angle: val })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </div>
+                      )}
+
+                      {selectedSpec.usesGoreCount && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            Elbow Gores
+                          </label>
+                          <select
+                            value={
+                              selectedItem.goreCount ??
+                              settings.fittingDefaults?.defaultGoreCount ??
+                              5
+                            }
+                            onChange={(e) =>
+                              onUpdateItem(selectedItem.id, { goreCount: Number(e.target.value) })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            {[3, 4, 5, 6, 7].map((g) => (
+                              <option key={g} value={g}>
+                                {g} Gores
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {selectedSpec.usesOffsetDir && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            Offset Plane
+                          </label>
+                          <select
+                            value={selectedItem.offsetDirection ?? 'horizontal'}
+                            onChange={(e) =>
+                              onUpdateItem(selectedItem.id, {
+                                offsetDirection: e.target.value as 'horizontal' | 'vertical',
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="horizontal">Horizontal (W-plane)</option>
+                            <option value="vertical">Vertical (D-plane)</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {selectedSpec.usesAlignment && (
+                        <div className="col-span-2 sm:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                            Alignment / Flat Side
+                          </label>
+                          {selectedSpec.type === 'Round Reducer' ? (
+                            <select
+                              value={
+                                selectedItem.eccentricAlign && selectedItem.eccentricAlign !== 'centered'
+                                  ? 'bottom-flat'
+                                  : 'centered'
+                              }
+                              onChange={(e) =>
+                                onUpdateItem(selectedItem.id, {
+                                  eccentricAlign: e.target.value as ReducerAlignment,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            >
+                              <option value="centered">Centered (Concentric)</option>
+                              <option value="bottom-flat">Side Flat (Eccentric)</option>
+                            </select>
+                          ) : (
+                            <select
+                              value={
+                                selectedItem.eccentricAlign ??
+                                (selectedSpec.type === 'Eccentric Reducer'
+                                  ? 'bottom-left-flat'
+                                  : 'centered')
+                              }
+                              onChange={(e) => {
+                                const nextAlign = e.target.value as ReducerAlignment;
+                                onUpdateItem(selectedItem.id, {
+                                  eccentricAlign: nextAlign,
+                                  fittingType:
+                                    nextAlign === 'centered'
+                                      ? 'Concentric Reducer'
+                                      : 'Eccentric Reducer',
+                                });
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            >
+                              <option value="centered">Centered (Concentric)</option>
+                              <option value="left-flat">Side Flat — Left</option>
+                              <option value="right-flat">Side Flat — Right</option>
+                              <option value="bottom-flat">Side Flat — Bottom</option>
+                              <option value="top-flat">Side Flat — Top</option>
+                              <option value="bottom-left-flat">Side Flat — Bottom &amp; Left</option>
+                              <option value="bottom-right-flat">Side Flat — Bottom &amp; Right</option>
+                            </select>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Quick Fold-Connected Blank Part Selector */}
+                  {selectedSummary?.foldOptions && (
+                    <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Fold Blank Split (Connected Walls Cut as 1 Piece)
+                        </span>
+                        <select
+                          aria-label="Fold layout mode"
+                          value={selectedItem.foldLayoutMode ?? 'auto'}
+                          onChange={(e) =>
+                            onUpdateItem(selectedItem.id, {
+                              foldLayoutMode: e.target.value as FoldLayoutMode,
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="auto">Auto (Default: 2-Part)</option>
+                          <option value="l-wrapper">2-Part — 2× L-Wrapper (1+1)</option>
+                          <option value="u-fold">2-Part — U-Fold + Cover (U+1)</option>
+                          <option value="three-piece">3-Part — L-Wrap + 2 Plates</option>
+                          <option value="four-piece">4-Part — 4 Flat Sides (0 folds)</option>
+                          <option value="full-wrap">1-Part — Full 4-Wall Wrap (3 folds)</option>
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                        {(
+                          [
+                            { mode: 'auto', short: 'Auto (2-Pt)' },
+                            { mode: 'l-wrapper', short: '2-Pt 2×L' },
+                            { mode: 'u-fold', short: '2-Pt U+1' },
+                            { mode: 'three-piece', short: '3-Pt L+2' },
+                            { mode: 'four-piece', short: '4-Part' },
+                            { mode: 'full-wrap', short: '1-Part Wrap' },
+                          ] as { mode: FoldLayoutMode; short: string }[]
+                        ).map((btn) => {
+                          const explicitMode = selectedItem.foldLayoutMode ?? 'auto';
+                          const isBtnSelected =
+                            btn.mode === 'auto'
+                              ? explicitMode === 'auto'
+                              : explicitMode === btn.mode ||
+                                (explicitMode === 'auto' && selectedSummary.activeFoldMode === btn.mode);
+                          return (
+                            <button
+                              key={btn.mode}
+                              type="button"
+                              onClick={() =>
+                                onUpdateItem(selectedItem.id, { foldLayoutMode: btn.mode })
+                              }
+                              className={`px-1.5 py-1.5 text-[11px] font-medium rounded border text-center transition-colors whitespace-nowrap ${
+                                isBtnSelected
+                                  ? 'border-blue-600 bg-blue-600 text-white font-semibold'
+                                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-slate-400'
+                              }`}
+                            >
+                              {btn.short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        Active: {selectedSummary.foldSummaryLabel}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-3">
+                  {selectedSummary?.foldOptions && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Fold Feasibility vs Stock Sheet
+                      </div>
+                      {selectedSummary.foldOptions.map((opt) => {
+                        const isActive = selectedSummary.activeFoldMode === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() =>
+                              onUpdateItem(selectedItem.id, { foldLayoutMode: opt.mode })
+                            }
+                            className={`w-full text-left px-2.5 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                              isActive
+                                ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-slate-100'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{opt.label}</div>
+                              <div className="font-mono tabular-nums text-[10px] opacity-85 truncate">
+                                {Math.round(opt.blankWidthMm)}×{Math.round(opt.blankHeightMm)} mm · {opt.reason}
+                              </div>
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1 font-mono shrink-0 ${
+                                opt.fitsSheet
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {opt.fitsSheet ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : (
+                                <XCircle className="w-3.5 h-3.5" />
+                              )}
+                              {opt.fitsSheet ? 'Fits' : 'Exceeds'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {selectedSummary && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Developed Cut Blanks ({selectedSummary.parts.length} part type
+                        {selectedSummary.parts.length > 1 ? 's' : ''})
+                      </div>
+                      <div className="space-y-1 max-h-52 overflow-y-auto pr-1">
+                        {selectedSummary.parts.map((p) => (
+                          <div
+                            key={p.partId}
+                            className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums"
+                          >
+                            <span className="font-sans font-medium text-slate-700 dark:text-slate-200 truncate">
+                              {p.partName}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400 shrink-0 ml-2">
+                              {Math.round(p.bboxWidth)}×{Math.round(p.bboxHeight)} mm (×
+                              {p.quantityPerFitting * selectedItem.quantity})
+                              {(p.cutSegments?.length ?? 0) > 0
+                                ? ` · ${p.cutSegments!.length} slits`
+                                : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Inspector Tabs & Metrics */}
+            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('specs')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
+                      inspectorTab === 'specs'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Dims & Fold
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('blanks')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
+                      inspectorTab === 'blanks'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Blanks ({selectedSummary?.parts.length ?? 0})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  <span>{selectedSummary ? selectedSummary.grossAreaSqM.toFixed(2) : '0.00'} m²</span>
+                  <span>{selectedSummary ? selectedSummary.totalWeightKg.toFixed(1) : '0.0'} kg</span>
+                  <span>{selectedSummary?.totalCorners ?? 0} crn</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. BOTTOM SCHEDULE: Filterable Cutting List Table & Takeoff Summary */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        {/* Table Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
+        {/* Table Filter Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
+          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Cutting List Schedule ({filteredItems.length} of {items.length})
+          </div>
+
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -256,7 +848,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 placeholder="Filter by tag, item #, notes..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-3 py-1.5 text-xs w-52 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="pl-8 pr-3 py-1 text-xs w-52 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
@@ -264,7 +856,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               aria-label="Filter by fitting type"
               value={fittingFilter}
               onChange={(e) => setFittingFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+              className="px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
             >
               <option value="ALL">All Fittings ({items.length})</option>
               <optgroup label="Rectangular & Transitions">
@@ -297,123 +889,6 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 </option>
               </optgroup>
             </select>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Master HVAC Item Library Modal Trigger */}
-            <button
-              type="button"
-              onClick={() => setItemCatalogOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>Item Library ({itemLibrary.length})</span>
-            </button>
-
-            {/* Custom DXF Library Upload & Saved Templates Modal Trigger */}
-            <button
-              type="button"
-              onClick={() => setLibraryModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileCode2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>DXF Library ({customLibrary.length})</span>
-            </button>
-
-            {/* CAMduct Quick-Add Fitting Type Selector */}
-            <div className="inline-flex items-center rounded-md overflow-hidden border border-blue-600">
-              <select
-                aria-label="Select duct or fitting type to add"
-                value={addPresetValue}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === '__open_dxf_library__') {
-                    setLibraryModalOpen(true);
-                    return;
-                  }
-                  if (val === '__open_item_library__') {
-                    setItemCatalogOpen(true);
-                    return;
-                  }
-                  setAddPresetValue(val);
-                }}
-                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none max-w-52"
-              >
-                <optgroup label="Rectangular & Transitions">
-                  {RECTANGULAR_FITTING_TYPES.map((ft) => (
-                    <option key={ft} value={ft}>
-                      {ft}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Round & Spiral Ductwork">
-                  {ROUND_FITTING_TYPES.map((ft) => (
-                    <option key={ft} value={ft}>
-                      {ft}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Specialized Item Library">
-                  {itemLibrary.map((libItem) => (
-                    <option key={libItem.id} value={`lib:${libItem.id}`}>
-                      {libItem.code} — {libItem.name}
-                    </option>
-                  ))}
-                  <option value="__open_item_library__">
-                    + Manage / Add Library Items...
-                  </option>
-                </optgroup>
-                <optgroup label="Custom DXF Library">
-                  {customLibrary.map((tpl) => (
-                    <option key={tpl.id} value={`custom:${tpl.id}`}>
-                      DXF: {tpl.name} ({Math.round(tpl.bboxWidth)}×{Math.round(tpl.bboxHeight)})
-                    </option>
-                  ))}
-                  <option value="__open_dxf_library__">
-                    + Upload / Manage DXF Library...
-                  </option>
-                </optgroup>
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  if (addPresetValue.startsWith('lib:')) {
-                    const libId = addPresetValue.slice(4);
-                    const foundLib = itemLibrary.find((l) => l.id === libId);
-                    if (foundLib) {
-                      onAddLibraryItemToJob(foundLib);
-                    } else {
-                      setItemCatalogOpen(true);
-                    }
-                    return;
-                  }
-                  if (addPresetValue.startsWith('custom:')) {
-                    const tplId = addPresetValue.slice(7);
-                    const found = customLibrary.find((t) => t.id === tplId);
-                    if (found) {
-                      onAddCustomTemplateItem(found, 1);
-                    } else {
-                      setLibraryModalOpen(true);
-                    }
-                    return;
-                  }
-                  onAddItem(addPresetValue as FittingType);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Item
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={onGoToNesting}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              Run Sheet Nesting
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
 
@@ -870,469 +1345,6 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
           </div>
         )}
       </div>
-
-      {/* Selected Piece 3D Viewport + Tailored Fitting Parameter & Fold-Optimizer Editor */}
-      {selectedItem && selectedSpec && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7">
-            <Duct3DPreview item={selectedItem} settings={settings} />
-          </div>
-
-          {/* Right: Clean Tabbed Inspector (Dims & Fold vs Cut Blanks & Fit) */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-4 flex flex-col justify-between space-y-4">
-            <div className="space-y-3.5">
-              {/* Item Title & Inspector Tabs */}
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
-                <div className="min-w-0">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <span className="truncate">
-                      Item #{selectedItem.itemNo} —{' '}
-                      {selectedLibraryEntry
-                        ? `${selectedLibraryEntry.code}: ${selectedLibraryEntry.name}`
-                        : selectedItem.fittingType === 'Custom DXF' && selectedItem.customData?.name
-                          ? selectedItem.customData.name
-                          : selectedSpec.shortLabel}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {selectedLibraryEntry
-                      ? formatCategoryLabel(selectedLibraryEntry.category)
-                      : selectedSpec.description}
-                  </p>
-                </div>
-
-                {/* Clean View Tabs inside Inspector */}
-                <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('specs')}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
-                      inspectorTab === 'specs'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Dims & Fold
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('blanks')}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
-                      inspectorTab === 'blanks'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Blanks ({selectedSummary?.parts.length ?? 0})
-                  </button>
-                </div>
-              </div>
-
-              {inspectorTab === 'specs' ? (
-                <>
-                  {/* Dynamic Item Library Specifications Form OR Standard Fitting Dimensions */}
-                  {selectedLibraryEntry ? (
-                    <DynamicSpecFields
-                      item={selectedItem}
-                      libraryEntry={selectedLibraryEntry}
-                      settings={settings}
-                      onChangeSpecs={(nextSpecs, envPatch) =>
-                        onUpdateItem(selectedItem.id, {
-                          custom_specs: nextSpecs,
-                          ...envPatch,
-                        })
-                      }
-                      onChangeMaterial={(nextMaterial, inferredGauge) =>
-                        onUpdateItem(selectedItem.id, {
-                          material: nextMaterial,
-                          gauge: inferredGauge,
-                        })
-                      }
-                    />
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                          {selectedSpec.w1Label} (mm)
-                        </label>
-                        <NumericInput
-                          min={25}
-                          max={5000}
-                          step={1}
-                          value={selectedItem.width1}
-                          onValueChange={(val) =>
-                            onUpdateItem(
-                              selectedItem.id,
-                              selectedSpec.isRoundPrimary ? { width1: val, depth1: val } : { width1: val }
-                            )
-                          }
-                          className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                        />
-                      </div>
-
-                      {!selectedSpec.isRoundPrimary && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            {selectedSpec.d1Label} (mm)
-                          </label>
-                          <NumericInput
-                            min={25}
-                            max={5000}
-                            step={1}
-                            value={selectedItem.depth1}
-                            onValueChange={(val) =>
-                              onUpdateItem(selectedItem.id, { depth1: val })
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                      )}
-
-                      {selectedSpec.usesSecondDim && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            {selectedSpec.w2Label} (mm)
-                          </label>
-                          <NumericInput
-                            min={25}
-                            max={5000}
-                            step={1}
-                            value={selectedItem.width2}
-                            onValueChange={(val) =>
-                              onUpdateItem(
-                                selectedItem.id,
-                                selectedSpec.isRoundSecondary
-                                  ? { width2: val, depth2: val }
-                                  : { width2: val }
-                              )
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                      )}
-
-                      {selectedSpec.usesSecondDim && !selectedSpec.isRoundSecondary && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            {selectedSpec.d2Label} (mm)
-                          </label>
-                          <NumericInput
-                            min={25}
-                            max={5000}
-                            step={1}
-                            value={selectedItem.depth2}
-                            onValueChange={(val) =>
-                              onUpdateItem(selectedItem.id, { depth2: val })
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                          {selectedSpec.lenLabel} (mm)
-                        </label>
-                        <NumericInput
-                          min={10}
-                          max={5000}
-                          step={1}
-                          value={selectedItem.lengthOrRadius}
-                          onValueChange={(val) =>
-                            onUpdateItem(selectedItem.id, { lengthOrRadius: val })
-                          }
-                          className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                        />
-                      </div>
-
-                      {selectedSpec.usesOffsetDim && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            {selectedSpec.angleLabel}
-                          </label>
-                          <NumericInput
-                            min={0}
-                            max={5000}
-                            step={1}
-                            value={resolveOffsetDimensionMm(
-                              selectedItem,
-                              settings.fittingDefaults?.offsetDefaultMm ?? 250
-                            )}
-                            onValueChange={(val) =>
-                              onUpdateItem(selectedItem.id, { offsetMm: val, angle: 0 })
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                      )}
-
-                      {selectedSpec.usesAngle && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            {selectedSpec.angleLabel}
-                          </label>
-                          <NumericInput
-                            min={5}
-                            max={180}
-                            step={1}
-                            value={selectedItem.angle}
-                            onValueChange={(val) =>
-                              onUpdateItem(selectedItem.id, { angle: val })
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </div>
-                      )}
-
-                      {selectedSpec.usesGoreCount && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Elbow Gores
-                          </label>
-                          <select
-                            value={selectedItem.goreCount ?? 5}
-                            onChange={(e) =>
-                              onUpdateItem(selectedItem.id, { goreCount: Number(e.target.value) })
-                            }
-                            className="w-full px-2.5 py-1.5 font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          >
-                            {[3, 4, 5, 6, 7].map((g) => (
-                              <option key={g} value={g}>
-                                {g} Gores
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {selectedSpec.usesOffsetDir && (
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Offset Plane
-                          </label>
-                          <select
-                            value={selectedItem.offsetDirection ?? 'horizontal'}
-                            onChange={(e) =>
-                              onUpdateItem(selectedItem.id, {
-                                offsetDirection: e.target.value as 'horizontal' | 'vertical',
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          >
-                            <option value="horizontal">Horizontal (W-plane)</option>
-                            <option value="vertical">Vertical (D-plane)</option>
-                          </select>
-                        </div>
-                      )}
-
-                      {selectedSpec.usesAlignment && (
-                        <div className="col-span-2 sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Alignment / Flat Side
-                          </label>
-                          {selectedSpec.type === 'Round Reducer' ? (
-                            <select
-                              value={
-                                selectedItem.eccentricAlign && selectedItem.eccentricAlign !== 'centered'
-                                  ? 'bottom-flat'
-                                  : 'centered'
-                              }
-                              onChange={(e) =>
-                                onUpdateItem(selectedItem.id, {
-                                  eccentricAlign: e.target.value as ReducerAlignment,
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            >
-                              <option value="centered">Centered (Concentric)</option>
-                              <option value="bottom-flat">Side Flat (Eccentric)</option>
-                            </select>
-                          ) : (
-                            <select
-                              value={
-                                selectedItem.eccentricAlign ??
-                                (selectedSpec.type === 'Eccentric Reducer'
-                                  ? 'bottom-left-flat'
-                                  : 'centered')
-                              }
-                              onChange={(e) => {
-                                const nextAlign = e.target.value as ReducerAlignment;
-                                onUpdateItem(selectedItem.id, {
-                                  eccentricAlign: nextAlign,
-                                  fittingType:
-                                    nextAlign === 'centered'
-                                      ? 'Concentric Reducer'
-                                      : 'Eccentric Reducer',
-                                });
-                              }}
-                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            >
-                              <option value="centered">Centered (Concentric)</option>
-                              <option value="left-flat">Side Flat — Left</option>
-                              <option value="right-flat">Side Flat — Right</option>
-                              <option value="bottom-flat">Side Flat — Bottom</option>
-                              <option value="top-flat">Side Flat — Top</option>
-                              <option value="bottom-left-flat">Side Flat — Bottom &amp; Left</option>
-                              <option value="bottom-right-flat">Side Flat — Bottom &amp; Right</option>
-                            </select>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Quick Fold-Connected Blank Part Selector (2-Part / 3-Part / 4-Part / 1-Part) */}
-                  {selectedSummary?.foldOptions && (
-                    <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          Fold Blank Split (Connected Walls Cut as 1 Piece)
-                        </span>
-                        <select
-                          aria-label="Fold layout mode"
-                          value={selectedItem.foldLayoutMode ?? 'auto'}
-                          onChange={(e) =>
-                            onUpdateItem(selectedItem.id, {
-                              foldLayoutMode: e.target.value as FoldLayoutMode,
-                            })
-                          }
-                          className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                        >
-                          <option value="auto">Auto (Default: 2-Part)</option>
-                          <option value="l-wrapper">2-Part — 2× L-Wrapper (1+1)</option>
-                          <option value="u-fold">2-Part — U-Fold + Cover (U+1)</option>
-                          <option value="three-piece">3-Part — L-Wrap + 2 Plates</option>
-                          <option value="four-piece">4-Part — 4 Flat Sides (0 folds)</option>
-                          <option value="full-wrap">1-Part — Full 4-Wall Wrap (3 folds)</option>
-                        </select>
-                      </div>
-
-                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
-                        {(
-                          [
-                            { mode: 'auto', short: 'Auto (2-Pt)' },
-                            { mode: 'l-wrapper', short: '2-Pt 2×L' },
-                            { mode: 'u-fold', short: '2-Pt U+1' },
-                            { mode: 'three-piece', short: '3-Pt L+2' },
-                            { mode: 'four-piece', short: '4-Part' },
-                            { mode: 'full-wrap', short: '1-Part Wrap' },
-                          ] as { mode: FoldLayoutMode; short: string }[]
-                        ).map((btn) => {
-                          const explicitMode = selectedItem.foldLayoutMode ?? 'auto';
-                          const isBtnSelected =
-                            btn.mode === 'auto'
-                              ? explicitMode === 'auto'
-                              : explicitMode === btn.mode ||
-                                (explicitMode === 'auto' && selectedSummary.activeFoldMode === btn.mode);
-                          return (
-                            <button
-                              key={btn.mode}
-                              type="button"
-                              onClick={() =>
-                                onUpdateItem(selectedItem.id, { foldLayoutMode: btn.mode })
-                              }
-                              className={`px-1.5 py-1.5 text-[11px] font-medium rounded border text-center transition-colors whitespace-nowrap ${
-                                isBtnSelected
-                                  ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-slate-400'
-                              }`}
-                            >
-                              {btn.short}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        Active: {selectedSummary.foldSummaryLabel}
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="space-y-3">
-                  {selectedSummary?.foldOptions && (
-                    <div className="space-y-1">
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                        Fold Feasibility vs Stock Sheet
-                      </div>
-                      {selectedSummary.foldOptions.map((opt) => {
-                        const isActive = selectedSummary.activeFoldMode === opt.mode;
-                        return (
-                          <button
-                            key={opt.mode}
-                            type="button"
-                            onClick={() =>
-                              onUpdateItem(selectedItem.id, { foldLayoutMode: opt.mode })
-                            }
-                            className={`w-full text-left px-2.5 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 transition-colors ${
-                              isActive
-                                ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-slate-100'
-                                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold truncate">{opt.label}</div>
-                              <div className="font-mono tabular-nums text-[10px] opacity-85 truncate">
-                                {Math.round(opt.blankWidthMm)}×{Math.round(opt.blankHeightMm)} mm · {opt.reason}
-                              </div>
-                            </div>
-                            <span
-                              className={`inline-flex items-center gap-1 font-mono shrink-0 ${
-                                opt.fitsSheet
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            >
-                              {opt.fitsSheet ? (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              ) : (
-                                <XCircle className="w-3.5 h-3.5" />
-                              )}
-                              {opt.fitsSheet ? 'Fits' : 'Exceeds'}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {selectedSummary && (
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                        Developed Cut Blanks ({selectedSummary.parts.length} part type
-                        {selectedSummary.parts.length > 1 ? 's' : ''})
-                      </div>
-                      <div className="space-y-1 max-h-52 overflow-y-auto pr-1">
-                        {selectedSummary.parts.map((p) => (
-                          <div
-                            key={p.partId}
-                            className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums"
-                          >
-                            <span className="font-sans font-medium text-slate-700 dark:text-slate-200 truncate">
-                              {p.partName}
-                            </span>
-                            <span className="text-slate-500 dark:text-slate-400 shrink-0 ml-2">
-                              {Math.round(p.bboxWidth)}×{Math.round(p.bboxHeight)} mm (×
-                              {p.quantityPerFitting * selectedItem.quantity})
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              <span>Area: {selectedSummary ? selectedSummary.grossAreaSqM.toFixed(2) : '0.00'} m²</span>
-              <span>Wt: {selectedSummary ? selectedSummary.totalWeightKg.toFixed(1) : '0.0'} kg</span>
-              <span>Corners: {selectedSummary?.totalCorners ?? 0} pcs</span>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Live 2D Flat Pattern SVG Preview for Selected Item */}
       {!simpleMode && <FlatPatternPreview item={selectedItem} settings={settings} />}

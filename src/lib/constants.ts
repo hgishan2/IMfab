@@ -4,10 +4,12 @@ import {
   FittingCategory,
   FittingGeometryDefaults,
   FittingType,
+  FlangeCollarSlitConfig,
   FlangeProfile,
   GaugeSpec,
   LockProfile,
   QuotationConfig,
+  QuotationDefaultsConfig,
   SheetStockPreset,
 } from '../types/duct';
 
@@ -478,10 +480,49 @@ export const DEFAULT_FITTING_DEFAULTS: FittingGeometryDefaults = {
   offsetAngleDeg: 30,
   offsetDefaultMm: 250,
   cornerNotchMm: 12,
+  branchClinchTabMm: 25,
+  squareToRoundCollarMm: 35,
+  roundLapMm: 15,
+  roundElbowMaxCollarMm: 38,
+  defaultGoreCount: 5,
   cncFeedRateMmMin: 3600,
+  cncRapidSpeedMmMin: 12000,
   cncPierceDelaySec: 0.4,
   cncPierceHeightMm: 3.5,
   cncCutHeightMm: 1.5,
+  cncSafeZMm: 18,
+  cncIncludeMarkEtch: false,
+  cncGcodeExtension: 'nc',
+  dxfIncludeTextLabels: true,
+  dxfTextHeightMm: 18,
+  dxfCutInnerFirst: true,
+  manualSnapToleranceMm: 12,
+  defaultNestViewMode: 'all',
+  autoSplitTakeoffRuns: true,
+  defaultTagPrefix: 'SA-01 Supply',
+};
+
+export const DEFAULT_FLANGE_COLLAR_SLIT: FlangeCollarSlitConfig = {
+  enabled: true,
+  applyToFlanges: true,
+  applyToCollars: true,
+  style: 'single-cut',
+  slotWidthMm: 3,
+  depthOffsetMm: 0,
+  shortenFoldMarkLine: true,
+};
+
+export const DEFAULT_QUOTATION_DEFAULTS: QuotationDefaultsConfig = {
+  currencySymbol: '$',
+  basis: 'sqm',
+  cornerUnitPrice: 0.45,
+  includeCornersLine: true,
+  fabricationAddonPerSqM: 0,
+  deliveryFee: 180,
+  taxPct: 0,
+  discountPct: 0,
+  validityDays: 30,
+  notes: 'Fabrication per SMACNA / DW144 tolerances. Excludes site erection unless specified.',
 };
 
 export const FLANGE_ALLOWANCES: Record<string, { allowanceMm: number; label: string; description: string }> =
@@ -525,6 +566,7 @@ export const DEFAULT_SETTINGS: FabricationSettings = {
   defaultFlangeType: 'TDC/TDF',
   seamType: 'Pittsburgh Lock',
   defaultGauge: '22G',
+  defaultFoldLayoutMode: 'auto',
   sheetWidthMm: 1220,
   sheetLengthMm: 2440,
   sheetMarginMm: 10,
@@ -536,6 +578,8 @@ export const DEFAULT_SETTINGS: FabricationSettings = {
   gaugeProfiles: DEFAULT_GAUGE_PROFILES,
   sheetPresets: DEFAULT_SHEET_PRESETS,
   fittingDefaults: DEFAULT_FITTING_DEFAULTS,
+  flangeCollarSlit: DEFAULT_FLANGE_COLLAR_SLIT,
+  quotationDefaults: DEFAULT_QUOTATION_DEFAULTS,
 };
 
 export function getFlangeAllowanceMm(

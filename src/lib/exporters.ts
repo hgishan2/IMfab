@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import {
   BendLine,
+  CutSegment,
   DuctItem,
   FabricationSettings,
   FlatPatternPart,
@@ -161,19 +162,36 @@ function contourToDxfEntities(
   contour: Point2D[],
   bendLines: BendLine[],
   partLabel?: string,
-  innerHoles?: Point2D[][]
+  innerHoles?: Point2D[][],
+  cutSegments?: CutSegment[],
+  settings?: FabricationSettings
 ): string[] {
   const entities: string[] = [];
+  const cutInnerFirst = settings?.fittingDefaults?.dxfCutInnerFirst ?? true;
+  const includeText = settings?.fittingDefaults?.dxfIncludeTextLabels ?? true;
+  const textHeight = Math.max(8, Math.min(60, settings?.fittingDefaults?.dxfTextHeightMm ?? 16));
 
-  // Internal holes / cutouts -> Layer "CUT_INNER" (Red, cut before outer perimeter)
-  if (innerHoles && innerHoles.length > 0) {
-    for (const hole of innerHoles) {
-      if (hole.length < 3) continue;
-      for (let i = 0; i < hole.length; i++) {
-        const a = hole[i];
-        const b = hole[(i + 1) % hole.length];
-        entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT_INNER'));
+  const pushInner = () => {
+    if (innerHoles && innerHoles.length > 0) {
+      for (const hole of innerHoles) {
+        if (hole.length < 3) continue;
+        for (let i = 0; i < hole.length; i++) {
+          const a = hole[i];
+          const b = hole[(i + 1) % hole.length];
+          entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT_INNER'));
+        }
       }
+    }
+  };
+
+  if (cutInnerFirst) {
+    pushInner();
+  }
+
+  // Flange / collar relief slit cuts -> Layer "CUT" (Green)
+  if (cutSegments && cutSegments.length > 0) {
+    for (const seg of cutSegments) {
+      entities.push(dxfLine(seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, 'CUT'));
     }
   }
 
@@ -184,16 +202,20 @@ function contourToDxfEntities(
     entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT'));
   }
 
+  if (!cutInnerFirst) {
+    pushInner();
+  }
+
   // Internal bend / mark lines -> Layer "MARK" (Yellow)
   for (const bl of bendLines) {
     entities.push(dxfLine(bl.p1.x, bl.p1.y, bl.p2.x, bl.p2.y, 'MARK'));
   }
 
   // Part IDs -> Layer "TEXT" (Cyan)
-  if (partLabel && contour.length > 0) {
+  if (includeText && partLabel && contour.length > 0) {
     const cx = contour.reduce((s, p) => s + p.x, 0) / contour.length;
     const cy = contour.reduce((s, p) => s + p.y, 0) / contour.length;
-    entities.push(dxfText(Math.max(5, cx - 35), cy, 16, partLabel, 'TEXT'));
+    entities.push(dxfText(Math.max(5, cx - 35), cy, textHeight, partLabel, 'TEXT'));
   }
 
   return entities;
@@ -202,12 +224,17 @@ function contourToDxfEntities(
 /**
  * Generates an AutoCAD / FastCAM / CypCut / Lantek / ProNest compatible ASCII DXF string for a single flat pattern part
  */
-export function generatePartDXF(part: FlatPatternPart): string {
+export function generatePartDXF(
+  part: FlatPatternPart,
+  settings?: FabricationSettings
+): string {
   const entities = contourToDxfEntities(
     part.outerContour,
     part.bendLines,
     `#${part.sourceItemNo} ${part.tagSystem} ${part.partName}`,
-    part.innerHoles
+    part.innerHoles,
+    part.cutSegments,
+    settings
   );
   return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
 }
@@ -215,7 +242,10 @@ export function generatePartDXF(part: FlatPatternPart): string {
 /**
  * Generates an AutoCAD / FastCAM / CypCut / Lantek / ProNest compatible multi-layer ASCII DXF string for a nested sheet
  */
-export function generateSheetDXF(sheet: NestedSheet): string {
+export function generateSheetDXF(
+  sheet: NestedSheet,
+  settings?: FabricationSettings
+): string {
   const entities: string[] = [];
 
   // Sheet boundary rectangle -> Layer "SHEET"
@@ -234,7 +264,9 @@ export function generateSheetDXF(sheet: NestedSheet): string {
         inst.transformedContour,
         inst.transformedBendLines,
         label,
-        inst.transformedHoles
+        inst.transformedHoles,
+        inst.transformedCutSegments,
+        settings
       )
     );
   }
@@ -274,12 +306,14 @@ export function generateSheetGCode(
   sheet: NestedSheet,
   options?: GCodeOptions
 ): { gcode: string; stats: GCodeStats; toolpathSegments: ToolpathSegment[] } {
-  const feedRate = options?.feedRate ?? 3600;
-  const pierceDelay = options?.pierceDelaySec ?? 0.4;
-  const rapidSpeed = options?.rapidSpeedMmMin ?? 15000;
-  const pierceHeight = options?.pierceHeightMm ?? 3.5;
-  const cutHeight = options?.cutHeightMm ?? 1.5;
-  const safeZ = options?.safeZMm ?? 25.0;
+  const fd = options?.settings?.fittingDefaults;
+  const feedRate = options?.feedRate ?? fd?.cncFeedRateMmMin ?? 3600;
+  const pierceDelay = options?.pierceDelaySec ?? fd?.cncPierceDelaySec ?? 0.4;
+  const rapidSpeed = options?.rapidSpeedMmMin ?? fd?.cncRapidSpeedMmMin ?? 12000;
+  const pierceHeight = options?.pierceHeightMm ?? fd?.cncPierceHeightMm ?? 3.5;
+  const cutHeight = options?.cutHeightMm ?? fd?.cncCutHeightMm ?? 1.5;
+  const safeZ = options?.safeZMm ?? fd?.cncSafeZMm ?? 18.0;
+  const includeMarkEtch = options?.includeMarkEtch ?? fd?.cncIncludeMarkEtch ?? false;
 
   const materialLabel =
     sheet.gauge === 'MIXED' ? 'Mixed Gauges' : getGaugeSpec(sheet.gauge, options?.settings).label;
@@ -288,7 +322,7 @@ export function generateSheetGCode(
     `(IMFAB - CNC PLASMA / FIBER LASER POST PROCESSOR)`,
     `(SHEET: ${sheet.sheetId} | MATERIAL: ${materialLabel})`,
     `(SIZE: ${sheet.sheetLengthMm} x ${sheet.sheetWidthMm} mm | PARTS: ${sheet.parts.length})`,
-    `(FEED: ${feedRate} mm/min | PIERCE DELAY: ${pierceDelay.toFixed(2)} s)`,
+    `(FEED: ${feedRate} mm/min | RAPID: ${rapidSpeed} mm/min | PIERCE DELAY: ${pierceDelay.toFixed(2)} s)`,
     `G21 (METRIC MILLIMETERS)`,
     `G90 (ABSOLUTE PROGRAMMING)`,
     `G00 Z${safeZ.toFixed(3)} (SAFE CLEARANCE)`,
@@ -335,6 +369,39 @@ export function generateSheetGCode(
     cursor = start;
   };
 
+  const emitOpenSegment = (
+    p1: Point2D,
+    p2: Point2D,
+    commentLabel?: string,
+    isEtch = false
+  ) => {
+    const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (segLen < 0.5) return;
+    rapidDistanceMm += Math.hypot(p1.x - cursor.x, p1.y - cursor.y);
+    segments.push({ type: 'rapid', p1: cursor, p2: p1 });
+
+    if (commentLabel) {
+      lines.push(commentLabel);
+    }
+    lines.push(`G00 X${p1.x.toFixed(3)} Y${p1.y.toFixed(3)}`);
+    lines.push(`G00 Z${pierceHeight.toFixed(3)} (${isEtch ? 'ETCH HEIGHT' : 'PIERCE HEIGHT'})`);
+    lines.push(`M03 (${isEtch ? 'LOW-POWER MARK ON' : 'TORCH / LASER ON'})`);
+    if (!isEtch && pierceDelay > 0) {
+      lines.push(`G04 P${pierceDelay.toFixed(2)} (PIERCE DELAY)`);
+    }
+    lines.push(`G01 Z${cutHeight.toFixed(3)} F800`);
+
+    pierceCount += 1;
+    cutDistanceMm += segLen;
+    segments.push({ type: 'cut', p1, p2 });
+    lines.push(
+      `G01 X${p2.x.toFixed(3)} Y${p2.y.toFixed(3)} F${isEtch ? Math.round(feedRate * 1.4) : feedRate}`
+    );
+    lines.push(`M05 (TORCH / LASER OFF)`);
+    lines.push(`G00 Z${safeZ.toFixed(3)}`);
+    cursor = p2;
+  };
+
   for (const inst of sheet.parts) {
     const pts = inst.transformedContour;
     if (pts.length < 3) continue;
@@ -344,14 +411,42 @@ export function generateSheetGCode(
       `(PART: #${inst.part.sourceItemNo} ${inst.part.tagSystem} - ${inst.part.partName} | ROT ${inst.rotationDeg} DEG)`
     );
 
+    if (includeMarkEtch) {
+      const markLines = inst.transformedBendLines.filter(
+        (b) => b.kind === 'bend' || b.kind === 'flange'
+      );
+      for (let mi = 0; mi < markLines.length; mi++) {
+        emitOpenSegment(
+          markLines[mi].p1,
+          markLines[mi].p2,
+          `(MARK ETCH ${mi + 1}/${markLines.length} ${markLines[mi].kind.toUpperCase()})`,
+          true
+        );
+      }
+    }
+
     // Cut all internal cutouts / holes first so part remains anchored on skeleton
     const holes = inst.transformedHoles ?? [];
     for (let hi = 0; hi < holes.length; hi++) {
       emitClosedLoop(holes[hi], `(INNER CUTOUT ${hi + 1}/${holes.length})`);
     }
 
+    // Cut flange / collar relief slits prior to outer contour release
+    const slits = inst.transformedCutSegments ?? [];
+    for (let si = 0; si < slits.length; si++) {
+      emitOpenSegment(
+        slits[si].p1,
+        slits[si].p2,
+        `(FLANGE/COLLAR SLIT ${si + 1}/${slits.length} - ${slits[si].depthMm}mm)`,
+        false
+      );
+    }
+
     // Cut outer blank perimeter last
-    emitClosedLoop(pts, holes.length > 0 ? `(OUTER PERIMETER)` : undefined);
+    emitClosedLoop(
+      pts,
+      holes.length > 0 || slits.length > 0 ? `(OUTER PERIMETER)` : undefined
+    );
   }
 
   rapidDistanceMm += Math.hypot(cursor.x, cursor.y);
@@ -383,14 +478,15 @@ export function generateSheetGCode(
  */
 export async function generateAllSheetsDxfZip(
   sheets: NestedSheet[],
-  projectName: string
+  projectName: string,
+  settings?: FabricationSettings
 ): Promise<Blob> {
   const zip = new JSZip();
   const folderName = projectName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'IMfab_DXF_Bundle';
   const root = zip.folder(folderName) ?? zip;
 
   for (const sh of sheets) {
-    root.file(`${sh.sheetId}.dxf`, generateSheetDXF(sh));
+    root.file(`${sh.sheetId}.dxf`, generateSheetDXF(sh, settings));
   }
 
   root.file(

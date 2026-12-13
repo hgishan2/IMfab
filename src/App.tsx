@@ -1,15 +1,5 @@
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Database,
-  Download,
-  FolderPlus,
-  Moon,
-  SlidersHorizontal,
-  Sun,
-  Trash2,
-  Upload,
-} from 'lucide-react';
-import {
   CustomDuctTemplate,
   DuctItem,
   FabricationSettings,
@@ -60,7 +50,7 @@ import {
   buildDuctItemFromLibraryEntry,
 } from './lib/itemLibrary';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { TopNav } from './components/TopNav';
+import { BottomWorkflowDock, TopNav } from './components/TopNav';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { DrawingTakeoffTab } from './components/DrawingTakeoffTab';
 import { CuttingListTab } from './components/CuttingListTab';
@@ -209,6 +199,8 @@ export default function App() {
       ...settings,
       projectName: newName,
     };
+    const prefix = settings.fittingDefaults?.defaultTagPrefix || 'SA-01';
+    const qDefaults = settings.quotationDefaults;
     const newJob: SavedJobRecord = {
       id: newId,
       name: newName,
@@ -217,7 +209,7 @@ export default function App() {
         {
           id: `item-${Date.now()}`,
           itemNo: 1,
-          tagSystem: 'SA-01 Supply',
+          tagSystem: `${prefix} Supply`,
           fittingType: 'Straight Duct',
           width1: 500,
           depth1: 300,
@@ -228,12 +220,13 @@ export default function App() {
           flangeType: settings.defaultFlangeType,
           gauge: settings.defaultGauge,
           quantity: 1,
-          foldLayoutMode: 'auto',
+          foldLayoutMode: settings.defaultFoldLayoutMode ?? 'auto',
         },
       ],
       settings: newSettings,
       quote: {
         ...DEFAULT_QUOTATION_CONFIG,
+        ...(qDefaults ?? {}),
         quoteNumber: `QT-${new Date().getFullYear()}-${String(nextIdx).padStart(4, '0')}`,
       },
       manualNestLayout: null,
@@ -503,10 +496,12 @@ export default function App() {
     const catalog = getFittingCatalogEntry(targetType);
     const dp = catalog.defaultPatch;
     const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const prefix = settings.fittingDefaults?.defaultTagPrefix || 'SA-01';
+    const isRoundElbow = targetType === 'Round Elbow';
     const nextItem: DuctItem = {
       id: `item-${Date.now()}`,
       itemNo: maxNo + 1,
-      tagSystem: 'SA-01 Supply',
+      tagSystem: `${prefix} Supply`,
       fittingType: targetType,
       width1: dp.width1 ?? 500,
       depth1: dp.depth1 ?? 300,
@@ -525,9 +520,14 @@ export default function App() {
       flangeType: settings.defaultFlangeType,
       gauge: settings.defaultGauge,
       quantity: 1,
-      foldLayoutMode: targetType === 'Straight Duct' ? 'auto' : undefined,
+      foldLayoutMode:
+        targetType === 'Straight Duct'
+          ? (settings.defaultFoldLayoutMode ?? 'auto')
+          : undefined,
       offsetDirection: dp.offsetDirection,
-      goreCount: dp.goreCount,
+      goreCount: isRoundElbow
+        ? (settings.fittingDefaults?.defaultGoreCount ?? dp.goreCount ?? 5)
+        : dp.goreCount,
     };
     setItems((prev) => [...prev, nextItem]);
     setSelectedItemId(nextItem.id);
@@ -611,188 +611,37 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <input
+        ref={backupInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={(e) => void handleImportBackupJson(e)}
+        className="hidden"
+      />
+
       <TopNav
-        activeTab={activeTab}
         interfaceMode={interfaceMode}
         isOnline={isOnline}
-        onSelectTab={setActiveTab}
+        isDark={isDark}
+        jobs={jobs}
+        activeJobId={activeJobId}
+        guidelinesSummary={`${settings.maxDuctLengthMm}mm · +${flangeAllowance} · +${seamAllowance} · ${settings.defaultGauge}`}
+        backupNotice={backupNotice}
+        onSelectHome={() => setActiveTab('cutting-list')}
+        onSelectJob={handleSelectJob}
+        onCreateNewJob={handleCreateNewJob}
+        onDeleteCurrentJob={handleDeleteCurrentJob}
+        onSwitchMode={handleSwitchMode}
+        onOpenGuidelines={() => setSettingsOpen(true)}
+        onToggleDark={() => setIsDark((d) => !d)}
+        onDismissBackupNotice={() => setBackupNotice(null)}
         onPrimaryAction={() =>
           setActiveTab(isSimple ? 'quotation' : 'export')
         }
       />
 
-      {/* Workspace Sub-Toolbar: Local IndexedDB Jobs, Backup JSON, Mode Toggle, Guidelines & Theme */}
-      <div className="no-print border-b border-slate-200 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/85 backdrop-blur-sm">
-        <div className="max-w-[1440px] mx-auto px-6 py-2 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            {/* Local IndexedDB Job Switcher */}
-            <div className="inline-flex items-center gap-1.5">
-              <span title="Stored locally in IndexedDB" className="inline-flex shrink-0">
-                <Database className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              </span>
-              <select
-                aria-label="Active fabrication job"
-                value={activeJobId}
-                onChange={(e) => handleSelectJob(e.target.value)}
-                className="max-w-52 px-1.5 py-1 text-xs font-semibold rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
-              >
-                {jobs.map((job) => (
-                  <option key={job.id} value={job.id} className="bg-white dark:bg-slate-950">
-                    {job.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleCreateNewJob}
-                title="Create new local job in IndexedDB"
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-              >
-                <FolderPlus className="w-3 h-3 text-blue-600 dark:text-blue-400" />
-                New Job
-              </button>
-              {jobs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={handleDeleteCurrentJob}
-                  title="Delete current local job"
-                  aria-label="Delete current local job"
-                  className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            <div className="hidden md:flex items-center gap-2 border-l border-slate-200 dark:border-slate-800 pl-3 font-mono tabular-nums text-[11px]">
-              <span className="text-slate-600 dark:text-slate-400">
-                {projectTotals.itemCount} Items
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="text-slate-600 dark:text-slate-400">
-                {projectTotals.totalArea.toFixed(2)} m²
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="text-slate-800 dark:text-slate-200 font-medium">
-                {projectTotals.totalWeight.toFixed(1)} kg
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="text-blue-600 dark:text-blue-400 font-semibold">
-                {projectTotals.totalCorners} Corners
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* JSON Backup Export & Import */}
-            <input
-              ref={backupInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => void handleImportBackupJson(e)}
-              className="hidden"
-            />
-            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-slate-900 overflow-hidden">
-              <button
-                type="button"
-                onClick={handleExportBackupJson}
-                title="Export all jobs, guidelines, cutting lists & nesting settings to JSON"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Export JSON</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => backupInputRef.current?.click()}
-                title="Restore jobs, guidelines & settings from a JSON backup"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border-l border-slate-200 dark:border-slate-700/90 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Import JSON</span>
-              </button>
-            </div>
-
-            {/* Simple vs Advanced Interface Switch */}
-            <div
-              role="group"
-              aria-label="Interface Mode"
-              className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-md border border-slate-200 dark:border-slate-700"
-            >
-              <button
-                type="button"
-                onClick={() => handleSwitchMode('simple')}
-                className={`px-2.5 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  isSimple
-                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Simple Mode
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchMode('advanced')}
-                className={`px-2.5 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  !isSimple
-                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Advanced Mode
-              </button>
-            </div>
-
-            {!isSimple && (
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Guidelines</span>
-                <span className="hidden xl:inline font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {settings.maxDuctLengthMm}mm · +{flangeAllowance} · +{seamAllowance} · {settings.defaultGauge}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setIsDark((d) => !d)}
-              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
-              <span className="hidden sm:inline">{isDark ? 'Light' : 'Dark'}</span>
-            </button>
-          </div>
-        </div>
-
-        {backupNotice && (
-          <div className="max-w-[1440px] mx-auto px-6 pb-2 flex items-center justify-between text-xs">
-            <span
-              className={
-                backupNotice.type === 'ok'
-                  ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                  : 'text-red-700 dark:text-red-400 font-medium'
-              }
-            >
-              {backupNotice.text}
-            </span>
-            <button
-              type="button"
-              onClick={() => setBackupNotice(null)}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-      </div>
-
       {/* Main Active Step Viewport */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-6 py-5">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4">
         {!isSimple && activeTab === 'takeoff' && (
           <DrawingTakeoffTab
             settings={settings}
@@ -873,14 +722,33 @@ export default function App() {
           <MasterSettingsTab
             settings={settings}
             itemCount={items.length}
+            interfaceMode={interfaceMode}
+            isDark={isDark}
             onUpdateSettings={setSettings}
             onApplyFlangeToAll={handleApplyFlangeToAll}
             onApplyGaugeToAll={handleApplyGaugeToAll}
             onRenameFlangeInItems={handleRenameFlangeInItems}
             onRenameGaugeInItems={handleRenameGaugeInItems}
+            onApplyQuoteDefaults={() => {
+              const qd = settings.quotationDefaults;
+              if (qd) setQuote((q) => ({ ...q, ...qd }));
+            }}
+            onSwitchInterfaceMode={handleSwitchMode}
+            onToggleDark={() => setIsDark((d) => !d)}
+            onExportWorkspaceJson={handleExportBackupJson}
+            onTriggerWorkspaceImport={() => backupInputRef.current?.click()}
           />
         )}
       </main>
+
+      <BottomWorkflowDock
+        activeTab={activeTab}
+        interfaceMode={interfaceMode}
+        projectTotals={projectTotals}
+        onSelectTab={setActiveTab}
+        onExportBackupJson={handleExportBackupJson}
+        onTriggerImportJson={() => backupInputRef.current?.click()}
+      />
 
       <SettingsDrawer
         open={settingsOpen}

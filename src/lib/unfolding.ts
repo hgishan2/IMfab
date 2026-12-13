@@ -1,15 +1,18 @@
 import {
   BendLine,
   CornerItemBreakdown,
+  CutSegment,
   DimensionCallout,
   DuctItem,
   FabricationSettings,
   FlatPatternPart,
+  FlangeCollarSlitConfig,
   FoldBreakdownOption,
   FoldLayoutMode,
   Point2D,
 } from '../types/duct';
 import {
+  DEFAULT_FLANGE_COLLAR_SLIT,
   getFlangeAllowanceMm,
   getFlangeCornersPerEnd,
   getGaugeSpec,
@@ -133,6 +136,235 @@ function normalizePartGeometry(
   };
 }
 
+function pointInPoly2D(px: number, py: number, poly: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function lineSegmentIntersection2D(
+  lp1: Point2D,
+  dir: Point2D,
+  sp1: Point2D,
+  sp2: Point2D
+): { tLine: number; sSeg: number; point: Point2D } | null {
+  const sx = sp2.x - sp1.x;
+  const sy = sp2.y - sp1.y;
+  const denom = dir.x * sy - dir.y * sx;
+  if (Math.abs(denom) < 1e-6) return null;
+  const rx = sp1.x - lp1.x;
+  const ry = sp1.y - lp1.y;
+  const tLine = (rx * sy - ry * sx) / denom;
+  const sSeg = (rx * dir.y - ry * dir.x) / denom;
+  return {
+    tLine,
+    sSeg,
+    point: {
+      x: Number((lp1.x + tLine * dir.x).toFixed(2)),
+      y: Number((lp1.y + tLine * dir.y).toFixed(2)),
+    },
+  };
+}
+
+/**
+ * Automatically generates CNC slit cuts wherever a fold (bend) line crosses a flange or collar allowance.
+ * Depth dynamically matches the exact outer allowance thickness (e.g. F = 30mm TDC, 25mm clinch collar, etc.).
+ */
+function computeFlangeCollarSlitCuts(
+  outerContour: Point2D[],
+  bendLines: BendLine[],
+  slitCfg: FlangeCollarSlitConfig
+): { cutSegments: CutSegment[]; bendLines: BendLine[] } {
+  if (!slitCfg.enabled || outerContour.length < 3) {
+    return { cutSegments: [], bendLines };
+  }
+
+  const bends = bendLines.filter((b) => b.kind === 'bend');
+  const flanges = bendLines.filter((b) => b.kind === 'flange');
+  if (bends.length === 0 || flanges.length === 0) {
+    return { cutSegments: [], bendLines };
+  }
+
+  const cutSegments: CutSegment[] = [];
+  const emittedKeys: { x: number; y: number; dx: number; dy: number }[] = [];
+  const trimAdjustments = new Map<string, { newP1?: Point2D; newP2?: Point2D }>();
+
+  for (const bend of bends) {
+    const bdx = bend.p2.x - bend.p1.x;
+    const bdy = bend.p2.y - bend.p1.y;
+    const bLen = Math.hypot(bdx, bdy);
+    if (bLen < 2) continue;
+    const u = { x: bdx / bLen, y: bdy / bLen };
+
+    for (const fl of flanges) {
+      const flLen = Math.hypot(fl.p2.x - fl.p1.x, fl.p2.y - fl.p1.y);
+      if (flLen < 2) continue;
+
+      const isCollar = /collar|shoe|tab|skirt|bead/i.test(fl.label ?? '');
+      if (isCollar && !slitCfg.applyToCollars) continue;
+      if (!isCollar && !slitCfg.applyToFlanges) continue;
+
+      const hit = lineSegmentIntersection2D(bend.p1, u, fl.p1, fl.p2);
+      if (!hit) continue;
+      // Bend line must cross or meet flange segment within tolerance
+      if (hit.sSeg < -0.02 || hit.sSeg > 1.02) continue;
+      if (hit.tLine < -4 || hit.tLine > bLen + 4) continue;
+
+      const inter = hit.point;
+
+      for (const dirSign of [1, -1] as const) {
+        const dir = { x: u.x * dirSign, y: u.y * dirSign };
+
+        // Avoid duplicate slits when two collinear/adjacent flange segments meet at the same fold vertex
+        if (
+          emittedKeys.some(
+            (k) =>
+              Math.hypot(k.x - inter.x, k.y - inter.y) < 2.5 &&
+              k.dx * dir.x + k.dy * dir.y > 0.9
+          )
+        ) {
+          continue;
+        }
+
+        // Ray-cast along +dir to find exit distance through outerContour
+        let minExitT = Infinity;
+        for (let i = 0; i < outerContour.length; i++) {
+          const e1 = outerContour[i];
+          const e2 = outerContour[(i + 1) % outerContour.length];
+          const edgeHit = lineSegmentIntersection2D(inter, dir, e1, e2);
+          if (!edgeHit) continue;
+          if (edgeHit.sSeg < -0.005 || edgeHit.sSeg > 1.005) continue;
+          if (edgeHit.tLine > 0.5 && edgeHit.tLine < minExitT) {
+            minExitT = edgeHit.tLine;
+          }
+        }
+
+        if (!Number.isFinite(minExitT) || minExitT < 2 || minExitT > 140) {
+          continue;
+        }
+
+        // Verify midpoint is solidly inside part outer contour (not across an open V-notch or empty air)
+        const midPt = {
+          x: inter.x + dir.x * (minExitT * 0.5),
+          y: inter.y + dir.y * (minExitT * 0.5),
+        };
+        if (!pointInPoly2D(midPt.x, midPt.y, outerContour)) {
+          continue;
+        }
+
+        // Reject rays traveling inward across body toward an opposite flange line
+        let hitsOppositeFlange = false;
+        for (const otherFl of flanges) {
+          if (otherFl.id === fl.id) continue;
+          const oh = lineSegmentIntersection2D(inter, dir, otherFl.p1, otherFl.p2);
+          if (!oh) continue;
+          if (oh.sSeg < -0.02 || oh.sSeg > 1.02) continue;
+          if (oh.tLine > 2 && oh.tLine < minExitT - 0.5) {
+            hitsOppositeFlange = true;
+            break;
+          }
+        }
+        if (hitsOppositeFlange) continue;
+
+        const rawDepth = Number(minExitT.toFixed(2));
+        const cutDepth = Number(
+          Math.max(2, Math.min(rawDepth + 40, rawDepth + (slitCfg.depthOffsetMm || 0))).toFixed(2)
+        );
+
+        const pEdge: Point2D = {
+          x: Number((inter.x + dir.x * minExitT).toFixed(2)),
+          y: Number((inter.y + dir.y * minExitT).toFixed(2)),
+        };
+        const pIn: Point2D = {
+          x: Number((pEdge.x - dir.x * cutDepth).toFixed(2)),
+          y: Number((pEdge.y - dir.y * cutDepth).toFixed(2)),
+        };
+
+        const slitKind = isCollar ? 'collar-slit' : 'flange-slit';
+        const slitIdx = cutSegments.length + 1;
+
+        if (slitCfg.style === 'relief-notch') {
+          const hw = Math.max(0.5, (slitCfg.slotWidthMm || 3) * 0.5);
+          const perp = { x: -dir.y, y: dir.x };
+          const eLeft: Point2D = {
+            x: Number((pEdge.x + perp.x * hw).toFixed(2)),
+            y: Number((pEdge.y + perp.y * hw).toFixed(2)),
+          };
+          const eRight: Point2D = {
+            x: Number((pEdge.x - perp.x * hw).toFixed(2)),
+            y: Number((pEdge.y - perp.y * hw).toFixed(2)),
+          };
+          cutSegments.push(
+            {
+              id: `${bend.id}-slit-${slitIdx}a`,
+              p1: eLeft,
+              p2: pIn,
+              kind: slitKind,
+              depthMm: cutDepth,
+              label: `V-SLIT ${Math.round(cutDepth)}`,
+            },
+            {
+              id: `${bend.id}-slit-${slitIdx}b`,
+              p1: pIn,
+              p2: eRight,
+              kind: slitKind,
+              depthMm: cutDepth,
+            }
+          );
+        } else {
+          cutSegments.push({
+            id: `${bend.id}-slit-${slitIdx}`,
+            p1: pIn,
+            p2: pEdge,
+            kind: slitKind,
+            depthMm: cutDepth,
+            label: `SLIT ${Math.round(cutDepth)}`,
+          });
+        }
+
+        emittedKeys.push({ x: inter.x, y: inter.y, dx: dir.x, dy: dir.y });
+
+        if (slitCfg.shortenFoldMarkLine) {
+          const trim = trimAdjustments.get(bend.id) ?? {};
+          const p1Proj = (bend.p1.x - inter.x) * dir.x + (bend.p1.y - inter.y) * dir.y;
+          const p2Proj = (bend.p2.x - inter.x) * dir.x + (bend.p2.y - inter.y) * dir.y;
+          if (p1Proj > 1) {
+            trim.newP1 = pIn;
+          }
+          if (p2Proj > 1) {
+            trim.newP2 = pIn;
+          }
+          trimAdjustments.set(bend.id, trim);
+        }
+      }
+    }
+  }
+
+  const adjustedBends =
+    trimAdjustments.size > 0
+      ? bendLines.map((bl) => {
+          const adj = trimAdjustments.get(bl.id);
+          if (!adj) return bl;
+          return {
+            ...bl,
+            p1: adj.newP1 ?? bl.p1,
+            p2: adj.newP2 ?? bl.p2,
+          };
+        })
+      : bendLines;
+
+  return { cutSegments, bendLines: adjustedBends };
+}
+
 function buildPart(
   item: DuctItem,
   settings: FabricationSettings,
@@ -158,6 +390,21 @@ function buildPart(
     config.dimensions
   );
 
+  const slitCfg: FlangeCollarSlitConfig = {
+    ...DEFAULT_FLANGE_COLLAR_SLIT,
+    ...(settings.flangeCollarSlit ?? {}),
+  };
+  const { cutSegments, bendLines: finalBendLines } = computeFlangeCollarSlitCuts(
+    norm.outerContour,
+    norm.bendLines,
+    slitCfg
+  );
+
+  const slitCutLen = cutSegments.reduce(
+    (sum, seg) => sum + Math.hypot(seg.p2.x - seg.p1.x, seg.p2.y - seg.p1.y),
+    0
+  );
+
   const grossAreaMm2 = computePolygonArea(norm.outerContour);
   const holesAreaMm2 = (norm.innerHoles ?? []).reduce(
     (sum, h) => sum + computePolygonArea(h),
@@ -169,7 +416,8 @@ function buildPart(
   );
   const baseNet = norm.netContour ? computePolygonArea(norm.netContour) : grossAreaMm2;
   const netAreaMm2 = Math.max(0, baseNet - holesAreaMm2);
-  const cutLengthMm = computePolygonPerimeter(norm.outerContour) + holesPerimMm;
+  const cutLengthMm =
+    computePolygonPerimeter(norm.outerContour) + holesPerimMm + slitCutLen;
   const gaugeSpec = getGaugeSpec(item.gauge, settings);
   const weightKg = (Math.max(0, grossAreaMm2 - holesAreaMm2 * 0.5) / 1_000_000) * gaugeSpec.kgPerSqM;
 
@@ -189,7 +437,8 @@ function buildPart(
     outerContour: norm.outerContour,
     netContour: norm.netContour,
     innerHoles: norm.innerHoles,
-    bendLines: norm.bendLines,
+    bendLines: finalBendLines,
+    cutSegments: cutSegments.length > 0 ? cutSegments : undefined,
     dimensions: norm.dimensions,
     bboxWidth: norm.bboxWidth,
     bboxHeight: norm.bboxHeight,
@@ -362,7 +611,13 @@ export function getStraightDuctFoldAnalysis(
     },
   ];
 
-  const requested = item.foldLayoutMode ?? 'auto';
+  const itemMode = item.foldLayoutMode ?? 'auto';
+  const requested =
+    itemMode !== 'auto'
+      ? itemMode
+      : settings.defaultFoldLayoutMode && settings.defaultFoldLayoutMode !== 'auto'
+        ? settings.defaultFoldLayoutMode
+        : 'auto';
   let selectedMode: Exclude<FoldLayoutMode, 'auto'>;
 
   if (requested !== 'auto') {
@@ -1057,7 +1312,7 @@ function unfoldSquareToRound(item: DuctItem, settings: FabricationSettings): Fla
   const R = Dia * 0.5;
   const H = Math.max(80, item.lengthOrRadius || 400);
   const F = getFlangeAllowanceMm(item.flangeType, settings);
-  const collar = 35; // round neck collar
+  const collar = Math.max(15, settings.fittingDefaults?.squareToRoundCollarMm ?? 35); // round neck collar
   const S = getLockProfile(settings.seamType, settings);
   const seamTab = S.maleMm;
 
@@ -2167,7 +2422,7 @@ export function getBranchShoeFoldAnalysis(
   const tapDeg = Math.min(90, Math.max(30, item.angle || 45));
   const F = getFlangeAllowanceMm(item.flangeType, settings);
   const S = getLockProfile(settings.seamType, settings);
-  const clinch = 25;
+  const clinch = Math.max(12, settings.fittingDefaults?.branchClinchTabMm ?? 25);
   const shoeExtra = tapDeg < 85 ? Math.min(W * 0.45, Math.round((D / Math.tan((tapDeg * Math.PI) / 180)) * 0.35)) : 0;
   const maxH = clinch + L + shoeExtra + F;
 
@@ -2235,7 +2490,12 @@ export function getBranchShoeFoldAnalysis(
     },
   ];
 
-  const req = item.foldLayoutMode ?? 'auto';
+  const req =
+    item.foldLayoutMode && item.foldLayoutMode !== 'auto'
+      ? item.foldLayoutMode
+      : settings.defaultFoldLayoutMode && settings.defaultFoldLayoutMode !== 'auto'
+        ? settings.defaultFoldLayoutMode
+        : 'auto';
   const selectedMode: Exclude<FoldLayoutMode, 'auto'> =
     req !== 'auto'
       ? req
@@ -2258,7 +2518,7 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
   const tapDeg = Math.min(90, Math.max(30, item.angle || 45));
   const F = getFlangeAllowanceMm(item.flangeType, settings);
   const S = getLockProfile(settings.seamType, settings);
-  const clinch = 25; // trunk attachment flange tab
+  const clinch = Math.max(12, settings.fittingDefaults?.branchClinchTabMm ?? 25); // trunk attachment flange tab
   const shoeExtra = tapDeg < 85 ? Math.min(W * 0.45, Math.round(D / Math.tan((tapDeg * Math.PI) / 180) * 0.35)) : 0;
 
   const { selectedMode } = getBranchShoeFoldAnalysis(item, settings);
@@ -2295,7 +2555,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
       { id: 'bs-b3', p1: { x: S.maleMm + W + D + W, y: yBevel }, p2: { x: S.maleMm + W + D + W, y: topY + F }, kind: 'bend', label: '90°', angleDeg: 90 },
       { id: 'bs-sm-l', p1: { x: S.maleMm, y: yBevel + clinch }, p2: { x: S.maleMm, y: topY }, kind: 'seam', label: `+${S.maleMm}` },
       { id: 'bs-sm-r', p1: { x: S.maleMm + netW, y: yBevel + clinch }, p2: { x: S.maleMm + netW, y: topY }, kind: 'seam', label: `+${S.femaleMm}` },
-      { id: 'bs-clinch', p1: { x: S.maleMm, y: clinch + yBevel }, p2: { x: S.maleMm + netW, y: clinch + yBevel }, kind: 'flange', label: `SHOE TAB +${clinch}` },
+      { id: 'bs-clinch-a', p1: { x: S.maleMm, y: clinch + yBevel }, p2: { x: S.maleMm + W, y: clinch }, kind: 'flange', label: `SHOE TAB +${clinch}` },
+      { id: 'bs-clinch-b', p1: { x: S.maleMm + W, y: clinch }, p2: { x: S.maleMm + W + D, y: clinch + yBevel }, kind: 'flange', label: `SHOE TAB +${clinch}` },
+      { id: 'bs-clinch-c', p1: { x: S.maleMm + W + D, y: clinch + yBevel }, p2: { x: S.maleMm + netW, y: clinch + yBevel }, kind: 'flange', label: `SHOE TAB +${clinch}` },
     ];
     if (F > 0) {
       bendLines.push({ id: 'bs-fl-t', p1: { x: S.maleMm, y: topY }, p2: { x: S.maleMm + netW, y: topY }, kind: 'flange', label: `${item.flangeType} +${F}` });
@@ -2338,6 +2600,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
           { id: 'bsu-b1', p1: { x: S.femaleMm + uPanels[0], y: 0 }, p2: { x: S.femaleMm + uPanels[0], y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
           { id: 'bsu-b2', p1: { x: S.femaleMm + uPanels[0] + uPanels[1], y: 0 }, p2: { x: S.femaleMm + uPanels[0] + uPanels[1], y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
           { id: 'bsu-c', p1: { x: S.femaleMm, y: clinch }, p2: { x: S.femaleMm + uNetW, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+          ...(F > 0
+            ? [{ id: 'bsu-f', p1: { x: S.femaleMm, y: clinch + L }, p2: { x: S.femaleMm + uNetW, y: clinch + L }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+            : []),
         ],
         dimensions: [
           { id: 'bsu-w', p1: { x: 0, y: clinch + L + F }, p2: { x: S.femaleMm * 2 + uNetW, y: clinch + L + F }, label: `U-BLANK ${S.femaleMm * 2 + uNetW}`, offset: 36 },
@@ -2353,6 +2618,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
         netContour: lNet,
         bendLines: [
           { id: 'bsl-c2', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + lidPanel, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+          ...(F > 0
+            ? [{ id: 'bsl-f2', p1: { x: S.maleMm, y: clinch + L }, p2: { x: S.maleMm + lidPanel, y: clinch + L }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+            : []),
         ],
         dimensions: [
           { id: 'bsl-lw', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm * 2 + lidPanel, y: clinch + L + F }, label: `LID ${S.maleMm * 2 + lidPanel}`, offset: 36 },
@@ -2378,6 +2646,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
         bendLines: [
           { id: 'bs3-b', p1: { x: S.maleMm + W, y: 0 }, p2: { x: S.maleMm + W, y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
           { id: 'bs3-c', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + netW, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+          ...(F > 0
+            ? [{ id: 'bs3-f', p1: { x: S.maleMm, y: clinch + L }, p2: { x: S.maleMm + netW, y: clinch + L }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+            : []),
         ],
         dimensions: [{ id: 'bs3-w', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm + netW + S.femaleMm, y: clinch + L + F }, label: `L-BLANK ${S.maleMm + netW + S.femaleMm}`, offset: 36 }],
         quantityPerFitting: 1,
@@ -2450,6 +2721,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
       bendLines: [
         { id: 'bsl-b', p1: { x: S.maleMm + W, y: 0 }, p2: { x: S.maleMm + W, y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
         { id: 'bsl-c', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + netW, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+        ...(F > 0
+          ? [{ id: 'bsl-f', p1: { x: S.maleMm, y: clinch + L }, p2: { x: S.maleMm + netW, y: clinch + L }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+          : []),
       ],
       dimensions: [
         { id: 'bsl-w', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm + netW + S.femaleMm, y: clinch + L + F }, label: `BLANK ${S.maleMm + netW + S.femaleMm}`, offset: 36 },
@@ -2524,8 +2798,9 @@ function unfoldRoundStraight(item: DuctItem, settings: FabricationSettings): Fla
   const totalLen = Math.max(80, item.lengthOrRadius);
   const maxLen = Math.max(300, settings.maxDuctLengthMm);
   const S = getLockProfile(settings.seamType, settings);
-  const lap = Math.max(15, S.maleMm + 8);
-  const collar = Math.min(35, getFlangeAllowanceMm(item.flangeType, settings));
+  const lap = Math.max(8, settings.fittingDefaults?.roundLapMm ?? Math.max(15, S.maleMm + 8));
+  const maxCollar = Math.max(0, settings.fittingDefaults?.roundElbowMaxCollarMm ?? 35);
+  const collar = Math.min(maxCollar, getFlangeAllowanceMm(item.flangeType, settings));
 
   const jointLengths: number[] = [];
   let remaining = totalLen;
@@ -2591,14 +2866,15 @@ function unfoldRoundElbow(item: DuctItem, settings: FabricationSettings): FlatPa
   const deg = Math.min(120, Math.max(15, item.angle || 90));
   const theta = (deg * Math.PI) / 180;
   const centerR = Math.max(Dia * 0.75, item.lengthOrRadius || Dia * 1.25);
-  const gores = Math.max(3, Math.min(7, Math.round(item.goreCount || (deg <= 50 ? 3 : 5))));
+  const defaultGore = Math.max(3, Math.min(7, settings.fittingDefaults?.defaultGoreCount ?? 5));
+  const gores = Math.max(3, Math.min(7, Math.round(item.goreCount || (deg <= 50 ? Math.min(3, defaultGore) : defaultGore))));
   const miterCuts = 2 * (gores - 1);
   const alpha = theta / miterCuts; // half-angle per miter cut
   const tanAlpha = Math.tan(alpha);
 
   const circ = Math.PI * Dia;
   const S = getLockProfile(settings.seamType, settings);
-  const seamLap = Math.max(12, S.maleMm + 6);
+  const seamLap = Math.max(8, settings.fittingDefaults?.roundLapMm ?? Math.max(12, S.maleMm + 6));
   const steps = 32;
 
   const minCenterLen = centerR * tanAlpha;
@@ -3200,7 +3476,12 @@ export function getFilterBoxFoldAnalysis(
     },
   ];
 
-  const req = item.foldLayoutMode ?? 'auto';
+  const req =
+    item.foldLayoutMode && item.foldLayoutMode !== 'auto'
+      ? item.foldLayoutMode
+      : settings.defaultFoldLayoutMode && settings.defaultFoldLayoutMode !== 'auto'
+        ? settings.defaultFoldLayoutMode
+        : 'auto';
   const selectedMode: Exclude<FoldLayoutMode, 'auto'> =
     req !== 'auto'
       ? req
@@ -3356,9 +3637,17 @@ function unfoldLibraryItem(
       netContour: net,
       innerHoles: casingHoles,
       bendLines: [
-        { id: 'vcd-b1', p1: { x: bx1, y: F }, p2: { x: bx1, y: F + D }, kind: 'bend', angleDeg: 90 },
-        { id: 'vcd-b2', p1: { x: bx2, y: F }, p2: { x: bx2, y: F + D }, kind: 'bend', angleDeg: 90 },
-        { id: 'vcd-b3', p1: { x: bx3, y: F }, p2: { x: bx3, y: F + D }, kind: 'bend', angleDeg: 90 },
+        { id: 'vcd-b1', p1: { x: bx1, y: 0 }, p2: { x: bx1, y: F + D + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+        { id: 'vcd-b2', p1: { x: bx2, y: 0 }, p2: { x: bx2, y: F + D + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+        { id: 'vcd-b3', p1: { x: bx3, y: 0 }, p2: { x: bx3, y: F + D + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+        { id: 'vcd-sl', p1: { x: S.maleMm, y: F }, p2: { x: S.maleMm, y: F + D }, kind: 'seam', label: `+${S.maleMm}` },
+        { id: 'vcd-sr', p1: { x: S.maleMm + perim, y: F }, p2: { x: S.maleMm + perim, y: F + D }, kind: 'seam', label: `+${S.femaleMm}` },
+        ...(F > 0
+          ? [
+              { id: 'vcd-fl-b', p1: { x: S.maleMm, y: F }, p2: { x: S.maleMm + perim, y: F }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+              { id: 'vcd-fl-t', p1: { x: S.maleMm, y: F + D }, p2: { x: S.maleMm + perim, y: F + D }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+            ]
+          : []),
       ],
       dimensions: [
         { id: 'vcd-pw', p1: { x: 0, y: F + D + F }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + D + F }, label: `2(W+H) = ${perim} mm`, offset: 36 },
@@ -3632,9 +3921,13 @@ function unfoldLibraryItem(
         outerContour: spigotCollar.outer,
         netContour: spigotCollar.net,
         bendLines: [
-          { id: 'hs-b1', p1: { x: S.maleMm + spW, y: 25 }, p2: { x: S.maleMm + spW, y: 135 }, kind: 'bend', angleDeg: 90 },
-          { id: 'hs-b2', p1: { x: S.maleMm + spW + spD, y: 25 }, p2: { x: S.maleMm + spW + spD, y: 135 }, kind: 'bend', angleDeg: 90 },
-          { id: 'hs-b3', p1: { x: S.maleMm + spW * 2 + spD, y: 25 }, p2: { x: S.maleMm + spW * 2 + spD, y: 135 }, kind: 'bend', angleDeg: 90 },
+          { id: 'hs-b1', p1: { x: S.maleMm + spW, y: 0 }, p2: { x: S.maleMm + spW, y: 135 + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'hs-b2', p1: { x: S.maleMm + spW + spD, y: 0 }, p2: { x: S.maleMm + spW + spD, y: 135 + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'hs-b3', p1: { x: S.maleMm + spW * 2 + spD, y: 0 }, p2: { x: S.maleMm + spW * 2 + spD, y: 135 + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'hs-col', p1: { x: S.maleMm, y: 25 }, p2: { x: S.maleMm + spigotPerim, y: 25 }, kind: 'flange', label: 'COLLAR +25' },
+          ...(F > 0
+            ? [{ id: 'hs-fl', p1: { x: S.maleMm, y: 135 }, p2: { x: S.maleMm + spigotPerim, y: 135 }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+            : []),
         ],
         dimensions: [
           { id: 'hs-w', p1: { x: 0, y: 135 + F }, p2: { x: S.maleMm + spigotPerim + S.femaleMm, y: 135 + F }, label: `LOOSE SPIGOT ${spW}×${spD}`, offset: 32 },
@@ -3782,6 +4075,12 @@ function unfoldLibraryItem(
       }
       if (seamR > 0) {
         bendLines.push({ id: `${suffix}-sr`, p1: { x: seamL + netW, y: F }, p2: { x: seamL + netW, y: F + L }, kind: 'seam' });
+      }
+      if (F > 0) {
+        bendLines.push(
+          { id: `${suffix}-fl-b`, p1: { x: seamL, y: F }, p2: { x: seamL + netW, y: F }, kind: 'flange', label: `${item.flangeType} +${F}` },
+          { id: `${suffix}-fl-t`, p1: { x: seamL, y: F + L }, p2: { x: seamL + netW, y: F + L }, kind: 'flange', label: `${item.flangeType} +${F}` }
+        );
       }
       return buildPart(item, settings, {
         partSuffix: suffix,
@@ -4038,9 +4337,17 @@ function unfoldLibraryItem(
           netContour: casNet,
           innerHoles: casingHoles,
           bendLines: [
-            { id: 'vav-b1', p1: { x: bx1, y: F }, p2: { x: bx1, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
-            { id: 'vav-b2', p1: { x: bx2, y: F }, p2: { x: bx2, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
-            { id: 'vav-b3', p1: { x: bx3, y: F }, p2: { x: bx3, y: F + boxL }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-b1', p1: { x: bx1, y: 0 }, p2: { x: bx1, y: F + boxL + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-b2', p1: { x: bx2, y: 0 }, p2: { x: bx2, y: F + boxL + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-b3', p1: { x: bx3, y: 0 }, p2: { x: bx3, y: F + boxL + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vav-sl', p1: { x: S.maleMm, y: F }, p2: { x: S.maleMm, y: F + boxL }, kind: 'seam' },
+            { id: 'vav-sr', p1: { x: S.maleMm + perim, y: F }, p2: { x: S.maleMm + perim, y: F + boxL }, kind: 'seam' },
+            ...(F > 0
+              ? [
+                  { id: 'vav-fl-b', p1: { x: S.maleMm, y: F }, p2: { x: S.maleMm + perim, y: F }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+                  { id: 'vav-fl-t', p1: { x: S.maleMm, y: F + boxL }, p2: { x: S.maleMm + perim, y: F + boxL }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+                ]
+              : []),
           ],
           dimensions: [
             { id: 'vav-w', p1: { x: 0, y: F + boxL + F }, p2: { x: S.maleMm + perim + S.femaleMm, y: F + boxL + F }, label: `BOX PERIM ${perim} mm`, offset: 36 },
@@ -4184,7 +4491,15 @@ function unfoldLibraryItem(
           outerContour: outer,
           netContour: net,
           bendLines: [
-            { id: 'vfc-b1', p1: { x: S.maleMm + boxW, y: F }, p2: { x: S.maleMm + boxW, y: F + collarLen }, kind: 'bend', angleDeg: 90 },
+            { id: 'vfc-b1', p1: { x: S.maleMm + boxW, y: 0 }, p2: { x: S.maleMm + boxW, y: F + collarLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vfc-b2', p1: { x: S.maleMm + boxW + boxH, y: 0 }, p2: { x: S.maleMm + boxW + boxH, y: F + collarLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            { id: 'vfc-b3', p1: { x: S.maleMm + boxW * 2 + boxH, y: 0 }, p2: { x: S.maleMm + boxW * 2 + boxH, y: F + collarLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+            ...(F > 0
+              ? [
+                  { id: 'vfc-fl-b', p1: { x: S.maleMm, y: F }, p2: { x: S.maleMm + perim, y: F }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+                  { id: 'vfc-fl-t', p1: { x: S.maleMm, y: F + collarLen }, p2: { x: S.maleMm + perim, y: F + collarLen }, kind: 'flange' as const, label: `${item.flangeType} +${F}` },
+                ]
+              : []),
           ],
           dimensions: [
             { id: 'vfc-w', p1: { x: 0, y: F * 2 + collarLen }, p2: { x: S.maleMm + perim + S.femaleMm, y: F * 2 + collarLen }, label: `SLEEVE ${perim}×${collarLen}`, offset: 34 },
@@ -4256,6 +4571,22 @@ function unfoldLibraryItem(
     const D = Math.max(80, item.depth1 || 300);
     const skirtW = isRound ? Math.round(Math.PI * W) : 2 * (W + D);
     const { outer, net } = makeNotchedRectContour(skirtW, dropLen, S.maleMm, S.femaleMm, 20, F);
+    const dropBends: BendLine[] = isRound
+      ? [
+          { id: 'gsn-s', p1: { x: skirtW, y: 20 }, p2: { x: skirtW, y: 20 + dropLen }, kind: 'seam', label: `LAP +${S.femaleMm}` },
+          { id: 'gsn-c', p1: { x: 0, y: 20 }, p2: { x: skirtW, y: 20 }, kind: 'flange', label: 'COLLAR +20' },
+        ]
+      : [
+          { id: 'gsn-b1', p1: { x: S.maleMm + W, y: 0 }, p2: { x: S.maleMm + W, y: 20 + dropLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'gsn-b2', p1: { x: S.maleMm + W + D, y: 0 }, p2: { x: S.maleMm + W + D, y: 20 + dropLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'gsn-b3', p1: { x: S.maleMm + W * 2 + D, y: 0 }, p2: { x: S.maleMm + W * 2 + D, y: 20 + dropLen + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'gsn-sl', p1: { x: S.maleMm, y: 20 }, p2: { x: S.maleMm, y: 20 + dropLen }, kind: 'seam' },
+          { id: 'gsn-sr', p1: { x: S.maleMm + skirtW, y: 20 }, p2: { x: S.maleMm + skirtW, y: 20 + dropLen }, kind: 'seam' },
+          { id: 'gsn-col', p1: { x: S.maleMm, y: 20 }, p2: { x: S.maleMm + skirtW, y: 20 }, kind: 'flange', label: 'COLLAR +20' },
+          ...(F > 0
+            ? [{ id: 'gsn-fl', p1: { x: S.maleMm, y: 20 + dropLen }, p2: { x: S.maleMm + skirtW, y: 20 + dropLen }, kind: 'flange' as const, label: `${item.flangeType} +${F}` }]
+            : []),
+        ];
     const dropPart = buildPart(item, settings, {
       partSuffix: 'gsn-drop',
       partName: `Gooseneck Drop Skirt (${ang}° · Drop ${dropLen}mm)`,
@@ -4263,7 +4594,7 @@ function unfoldLibraryItem(
       foldTypeLabel: isRound ? 'Rolled Hood Skirt' : '4-Sided Hood Skirt',
       outerContour: outer,
       netContour: net,
-      bendLines: [],
+      bendLines: dropBends,
       dimensions: [
         { id: 'gsn-w', p1: { x: 0, y: dropLen + 20 + F }, p2: { x: skirtW + S.maleMm + S.femaleMm, y: dropLen + 20 + F }, label: `SKIRT ${skirtW} mm`, offset: 36 },
       ],

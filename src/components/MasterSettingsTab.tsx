@@ -2,8 +2,11 @@ import React, { useRef, useState } from 'react';
 import {
   Check,
   Download,
+  Moon,
   Plus,
   RotateCcw,
+  Scissors,
+  Sun,
   Trash2,
   Upload,
   Wrench,
@@ -11,43 +14,73 @@ import {
 import {
   FabricationSettings,
   FittingGeometryDefaults,
+  FlangeCollarSlitConfig,
   FlangeProfile,
   FlangeType,
+  FoldLayoutMode,
   GaugeSpec,
   GaugeType,
+  InterfaceMode,
   LockProfile,
+  QuotationBasis,
+  QuotationDefaultsConfig,
   RotationMode,
   SheetStockPreset,
 } from '../types/duct';
-import { DEFAULT_SETTINGS } from '../lib/constants';
+import {
+  DEFAULT_FLANGE_COLLAR_SLIT,
+  DEFAULT_QUOTATION_DEFAULTS,
+  DEFAULT_SETTINGS,
+  getFlangeAllowanceMm,
+} from '../lib/constants';
+import { NumericInput } from './NumericInput';
 
 interface MasterSettingsTabProps {
   settings: FabricationSettings;
   itemCount: number;
+  interfaceMode?: InterfaceMode;
+  isDark?: boolean;
   onUpdateSettings: (next: FabricationSettings) => void;
   onApplyFlangeToAll: (flange: FlangeType) => void;
   onApplyGaugeToAll: (gauge: GaugeType) => void;
   onRenameFlangeInItems?: (oldName: string, newName: string) => void;
   onRenameGaugeInItems?: (oldId: string, newId: string) => void;
+  onApplyQuoteDefaults?: () => void;
+  onSwitchInterfaceMode?: (mode: InterfaceMode) => void;
+  onToggleDark?: () => void;
+  onExportWorkspaceJson?: () => void;
+  onTriggerWorkspaceImport?: () => void;
 }
 
 type SettingsSectionId =
   | 'locks'
   | 'flanges'
+  | 'slit-cuts'
   | 'dimensions'
   | 'materials'
-  | 'nesting-cnc';
+  | 'nesting-cnc'
+  | 'commercial'
+  | 'workspace';
+
+const CURRENCIES = ['$', '€', '£', 'AED ', 'AUD $', 'INR ₹', 'LKR '];
 
 export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
   settings,
   itemCount,
+  interfaceMode = 'advanced',
+  isDark = true,
   onUpdateSettings,
   onApplyFlangeToAll,
   onApplyGaugeToAll,
   onRenameFlangeInItems,
   onRenameGaugeInItems,
+  onApplyQuoteDefaults,
+  onSwitchInterfaceMode,
+  onToggleDark,
+  onExportWorkspaceJson,
+  onTriggerWorkspaceImport,
 }) => {
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('locks');
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('slit-cuts');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -78,6 +111,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
   const [newSheetWidth, setNewSheetWidth] = useState<number>(1220);
   const [newSheetLength, setNewSheetLength] = useState<number>(3050);
 
+  const slitCfg: FlangeCollarSlitConfig =
+    settings.flangeCollarSlit ?? DEFAULT_FLANGE_COLLAR_SLIT;
+  const quoteDefaults: QuotationDefaultsConfig =
+    settings.quotationDefaults ?? DEFAULT_QUOTATION_DEFAULTS;
+  const fd: FittingGeometryDefaults = settings.fittingDefaults;
+  const activeFlangeAllowMm = getFlangeAllowanceMm(settings.defaultFlangeType, settings);
+
   const flashNote = (msg: string) => {
     setStatusNote(msg);
     setTimeout(() => {
@@ -94,13 +134,33 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
 
   const updateFittingDefault = <K extends keyof FittingGeometryDefaults>(
     key: K,
-    value: number
+    value: FittingGeometryDefaults[K]
   ) => {
     onUpdateSettings({
       ...settings,
       fittingDefaults: {
         ...settings.fittingDefaults,
         [key]: value,
+      },
+    });
+  };
+
+  const updateSlitCfg = (patch: Partial<FlangeCollarSlitConfig>) => {
+    onUpdateSettings({
+      ...settings,
+      flangeCollarSlit: {
+        ...slitCfg,
+        ...patch,
+      },
+    });
+  };
+
+  const updateQuoteDefaults = (patch: Partial<QuotationDefaultsConfig>) => {
+    onUpdateSettings({
+      ...settings,
+      quotationDefaults: {
+        ...quoteDefaults,
+        ...patch,
       },
     });
   };
@@ -365,8 +425,8 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
 
   const handleAddSheetPreset = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Math.max(500, Math.round(Number(newSheetWidth) || 1220));
-    const l = Math.max(800, Math.round(Number(newSheetLength) || 2440));
+    const w = Math.max(200, Math.min(5000, Math.round(Number(newSheetWidth) || 1220)));
+    const l = Math.max(200, Math.min(5000, Math.round(Number(newSheetLength) || 2440)));
     const label = newSheetLabel.trim() || `${w} × ${l} mm (Custom)`;
     const created: SheetStockPreset = {
       id: `sheet-${Date.now()}`,
@@ -441,6 +501,14 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
           ...DEFAULT_SETTINGS.fittingDefaults,
           ...(parsed.fittingDefaults ?? {}),
         },
+        flangeCollarSlit: {
+          ...DEFAULT_FLANGE_COLLAR_SLIT,
+          ...(parsed.flangeCollarSlit ?? {}),
+        },
+        quotationDefaults: {
+          ...DEFAULT_QUOTATION_DEFAULTS,
+          ...(parsed.quotationDefaults ?? {}),
+        },
       };
       onUpdateSettings(merged);
       flashNote(`Imported settings from ${file.name}.`);
@@ -453,19 +521,26 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
 
   const SECTIONS: { id: SettingsSectionId; label: string; meta: string }[] = [
     {
+      id: 'slit-cuts',
+      label: 'Flange / Collar Slits',
+      meta: slitCfg.enabled
+        ? `ON · ${slitCfg.style === 'relief-notch' ? `V ${slitCfg.slotWidthMm}mm` : 'Single Cut'}`
+        : 'Disabled',
+    },
+    {
       id: 'locks',
-      label: 'Longitudinal Locks',
+      label: 'Locks & Seams',
       meta: `${settings.lockProfiles.length} · ${settings.seamType}`,
     },
     {
       id: 'flanges',
-      label: 'Transverse Flanges',
+      label: 'Flanges & Joints',
       meta: `${settings.flangeProfiles.length} · ${settings.defaultFlangeType}`,
     },
     {
       id: 'dimensions',
-      label: 'Lengths & Fitting Dimensions',
-      meta: `${settings.maxDuctLengthMm} mm max`,
+      label: 'Lengths, Fold & Fittings',
+      meta: `${settings.maxDuctLengthMm} mm · ${settings.defaultFoldLayoutMode ?? 'auto'}`,
     },
     {
       id: 'materials',
@@ -474,51 +549,64 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
     },
     {
       id: 'nesting-cnc',
-      label: 'Sheet Stock & CNC Defaults',
-      meta: `${settings.sheetWidthMm}×${settings.sheetLengthMm}`,
+      label: 'Nesting, CNC & DXF',
+      meta: `${settings.sheetWidthMm}×${settings.sheetLengthMm} · ${fd.cncFeedRateMmMin}`,
+    },
+    {
+      id: 'commercial',
+      label: 'Takeoff & Quotation',
+      meta: `${quoteDefaults.currencySymbol.trim()} · ${quoteDefaults.basis.toUpperCase()}`,
+    },
+    {
+      id: 'workspace',
+      label: 'Workspace & Backups',
+      meta: `${interfaceMode === 'simple' ? 'Simple' : 'Advanced'} · ${isDark ? 'Dark' : 'Light'}`,
     },
   ];
 
+  const effectivePreviewDepth = Math.max(1, activeFlangeAllowMm + slitCfg.depthOffsetMm);
+
   return (
-    <div className="space-y-5">
-      {/* Master Header & Global Settings Actions */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Wrench className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Master Fabrication Standards & Parameter Library
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Customize or add shop locks, flange joints, standard duct lengths, fitting geometry allowances, sheet materials, and CNC defaults. All flat patterns, nesting, DXF layers, and BOM weights update live.
-            </p>
+    <div className="space-y-4">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={(e) => void handleImportJson(e)}
+        className="hidden"
+      />
+
+      {/* TOP WORKBENCH: Editable Active Fabrication Settings Operations */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-5 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              {SECTIONS.find((s) => s.id === activeSection)?.label ?? 'Master Settings'}
+            </h2>
+            {statusNote && (
+              <span className="text-xs font-medium text-blue-600 dark:text-blue-400 ml-2">
+                {statusNote}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => void handleImportJson(e)}
-              className="hidden"
-            />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              Import JSON
+              Import Settings
             </button>
             <button
               type="button"
               onClick={handleExportJson}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              Export JSON
+              Export Settings
             </button>
             <button
               type="button"
@@ -526,89 +614,1174 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                 onUpdateSettings(DEFAULT_SETTINGS);
                 flashNote('Restored factory fabrication defaults.');
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Reset All Defaults
+              Reset Factory
             </button>
           </div>
         </div>
 
-        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-5">
-            <label
-              htmlFor="master-project-name"
-              className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-            >
-              Project / Shop Work Order Title
-            </label>
-            <input
-              id="master-project-name"
-              type="text"
-              value={settings.projectName}
-              onChange={(e) => updateField('projectName', e.target.value)}
-              className="w-full px-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div className="md:col-span-7 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            <div>
-              Active Standards: {settings.maxDuctLengthMm} mm max · {settings.seamType} ·{' '}
-              {settings.defaultFlangeType} · {settings.defaultGauge}
-            </div>
-            {statusNote && (
-              <span className="font-sans font-medium text-blue-600 dark:text-blue-400">
-                {statusNote}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Section Navigation + Content Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Section Index */}
-        <aside className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
-          {SECTIONS.map((sec, idx) => {
-            const isActive = activeSection === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => setActiveSection(sec.id)}
-                className={`w-full text-left px-4 py-3 transition-colors ${
-                  isActive
-                    ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">
-                    0{idx + 1}. {sec.label}
-                  </span>
-                  {isActive && (
-                    <span className="w-1.5 h-1.5 bg-blue-600 dark:bg-blue-400 shrink-0" />
-                  )}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {sec.meta}
-                </div>
-              </button>
-            );
-          })}
-        </aside>
-
-        {/* Right Editable Parameter Workbench */}
-        <div className="lg:col-span-9 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-6">
-          {/* 01. LONGITUDINAL LOCKS & SEAMS */}
-          {activeSection === 'locks' && (
-            <div className="space-y-5">
+        {/* SECTION: FLANGE / COLLAR BEND SLIT & RELIEF CUTS */}
+        {activeSection === 'slit-cuts' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Longitudinal Locks & Seam Allowances
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Scissors className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                  Automatic Bend-Line Slit / Relief Cuts at Flanges & Collars
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Edit female pocket and male mating tab allowances in millimeters, or add custom shop lock seams (e.g. Acme Lock, Standing Seam, Welded Lap).
+                  Whenever a fold (bend) line crosses a flange or collar allowance, generate a single CNC cut (or relief notch) automatically sized to the exact flange (`F`) or collar depth so corners fold cleanly without collision.
+                </p>
+              </div>
+
+              <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={slitCfg.enabled}
+                  onChange={(e) => updateSlitCfg({ enabled: e.target.checked })}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {slitCfg.enabled ? 'Slit Cuts Enabled' : 'Slit Cuts Disabled'}
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Editable Parameters */}
+              <div className="lg:col-span-7 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex items-start gap-2.5 p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!slitCfg.enabled}
+                      checked={slitCfg.applyToFlanges}
+                      onChange={(e) => updateSlitCfg({ applyToFlanges: e.target.checked })}
+                      className="w-4 h-4 mt-0.5 accent-blue-600 rounded"
+                    />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Apply to Transverse Flanges
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Slit depth auto-matches end flange allowance (`F = {activeFlangeAllowMm} mm`).
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!slitCfg.enabled}
+                      checked={slitCfg.applyToCollars}
+                      onChange={(e) => updateSlitCfg({ applyToCollars: e.target.checked })}
+                      className="w-4 h-4 mt-0.5 accent-blue-600 rounded"
+                    />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Apply to Collars & Clinch Tabs
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Slits corners on straight collars, branch clinch tabs, and hood/damper collars.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Cut Geometry Style
+                    </label>
+                    <select
+                      disabled={!slitCfg.enabled}
+                      value={slitCfg.style}
+                      onChange={(e) =>
+                        updateSlitCfg({
+                          style: e.target.value as FlangeCollarSlitConfig['style'],
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    >
+                      <option value="single-cut">Single Slit Cut (Kerf Width)</option>
+                      <option value="relief-notch">V-Relief Notch Cutout</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Depth Offset vs F/Collar (mm)
+                    </label>
+                    <NumericInput
+                      min={-15}
+                      max={30}
+                      step={0.5}
+                      allowDecimal
+                      disabled={!slitCfg.enabled}
+                      value={slitCfg.depthOffsetMm}
+                      onValueChange={(val) => updateSlitCfg({ depthOffsetMm: val })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Relief V-Width (mm)
+                    </label>
+                    <NumericInput
+                      min={1}
+                      max={25}
+                      step={0.5}
+                      allowDecimal
+                      disabled={!slitCfg.enabled || slitCfg.style !== 'relief-notch'}
+                      value={slitCfg.slotWidthMm}
+                      onValueChange={(val) => updateSlitCfg({ slotWidthMm: val })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-40"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!slitCfg.enabled}
+                    checked={slitCfg.shortenFoldMarkLine}
+                    onChange={(e) =>
+                      updateSlitCfg({ shortenFoldMarkLine: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>
+                    Trim yellow bend MARK line inside cut slit zone (prevents double-marking over cut slit)
+                  </span>
+                </label>
+
+                <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-mono tabular-nums flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Live Auto-Depth Preview ({settings.defaultFlangeType}):
+                  </span>
+                  <span className="font-semibold text-cyan-700 dark:text-cyan-400">
+                    F ({activeFlangeAllowMm} mm) {slitCfg.depthOffsetMm >= 0 ? '+' : ''}{' '}
+                    {slitCfg.depthOffsetMm} mm = {effectivePreviewDepth.toFixed(1)} mm cut length
+                  </span>
+                </div>
+              </div>
+
+              {/* Right Interactive Visual Schematic */}
+              <div className="lg:col-span-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 p-4 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
+                  <span>Flange / Collar Bend Crossing Detail</span>
+                  <span className="text-cyan-400">DXF Layer: CUT</span>
+                </div>
+
+                <svg viewBox="0 0 340 185" className="w-full h-40 block">
+                  {/* Blank sheet body */}
+                  <rect
+                    x={30}
+                    y={24}
+                    width={280}
+                    height={138}
+                    fill="#111c33"
+                    stroke="#38bdf8"
+                    strokeWidth={2}
+                  />
+                  {/* Flange/Collar fold line (horizontal green) */}
+                  <line
+                    x1={30}
+                    y1={64}
+                    x2={310}
+                    y2={64}
+                    stroke="#10b981"
+                    strokeWidth={1.8}
+                    strokeDasharray="6 4"
+                  />
+                  <text x={42} y={48} fill="#6ee7b7" fontSize={10} fontFamily="JetBrains Mono">
+                    FLANGE / COLLAR ZONE (F = {activeFlangeAllowMm}mm)
+                  </text>
+
+                  {/* Bend fold lines (vertical amber) */}
+                  <line
+                    x1={120}
+                    y1={slitCfg.enabled && slitCfg.shortenFoldMarkLine ? 64 : 24}
+                    x2={120}
+                    y2={162}
+                    stroke="#f59e0b"
+                    strokeWidth={1.8}
+                    strokeDasharray="7 4"
+                  />
+                  <line
+                    x1={230}
+                    y1={slitCfg.enabled && slitCfg.shortenFoldMarkLine ? 64 : 24}
+                    x2={230}
+                    y2={162}
+                    stroke="#f59e0b"
+                    strokeWidth={1.8}
+                    strokeDasharray="7 4"
+                  />
+
+                  {/* Automatic Cyan Slit Cuts along bend lines across flange zone */}
+                  {slitCfg.enabled && slitCfg.applyToFlanges && (
+                    <>
+                      {slitCfg.style === 'relief-notch' ? (
+                        <>
+                          <polyline
+                            points="115,24 120,64 125,24"
+                            fill="none"
+                            stroke="#22d3ee"
+                            strokeWidth={2.6}
+                          />
+                          <polyline
+                            points="225,24 230,64 235,24"
+                            fill="none"
+                            stroke="#22d3ee"
+                            strokeWidth={2.6}
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <line
+                            x1={120}
+                            y1={24}
+                            x2={120}
+                            y2={64}
+                            stroke="#22d3ee"
+                            strokeWidth={3}
+                            strokeLinecap="round"
+                          />
+                          <line
+                            x1={230}
+                            y1={24}
+                            x2={230}
+                            y2={64}
+                            stroke="#22d3ee"
+                            strokeWidth={3}
+                            strokeLinecap="round"
+                          />
+                        </>
+                      )}
+                      <text x={175} y={88} textAnchor="middle" fill="#22d3ee" fontSize={10} fontFamily="JetBrains Mono">
+                        AUTO SLIT CUTS ({effectivePreviewDepth.toFixed(0)}mm)
+                      </text>
+                    </>
+                  )}
+
+                  <text x={175} y={136} textAnchor="middle" fill="#fbbf24" fontSize={10} fontFamily="JetBrains Mono">
+                    FOLD / BEND LINES (90° BRAKE)
+                  </text>
+                </svg>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 01. LONGITUDINAL LOCKS & SEAMS */}
+        {activeSection === 'locks' && (
+          <div className="space-y-5">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Longitudinal Locks & Seam Allowances
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Edit female pocket and male mating tab allowances in millimeters, or add custom shop lock seams (e.g. Acme Lock, Standing Seam, Welded Lap).
+              </p>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Default</th>
+                    <th className="py-2.5 px-3">Lock / Seam Name</th>
+                    <th className="py-2.5 px-3 text-right">Female Pocket (mm)</th>
+                    <th className="py-2.5 px-3 text-right">Male Tab (mm)</th>
+                    <th className="py-2.5 px-3">Shop Notes</th>
+                    <th className="py-2.5 px-3 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {settings.lockProfiles.map((lock) => {
+                    const isDefault = settings.seamType === lock.name;
+                    return (
+                      <tr key={lock.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
+                        <td className="py-2 px-3">
+                          <button
+                            type="button"
+                            onClick={() => updateField('seamType', lock.name)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                              isDefault
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
+                            }`}
+                          >
+                            {isDefault && <Check className="w-3 h-3" />}
+                            {isDefault ? 'Active' : 'Set Active'}
+                          </button>
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={lock.name}
+                            aria-label={`Lock name ${lock.name}`}
+                            onChange={(e) => handleUpdateLock(lock.id, { name: e.target.value })}
+                            className="w-40 px-2 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={0}
+                            max={80}
+                            step={0.5}
+                            allowDecimal
+                            value={lock.femaleMm}
+                            aria-label={`Female pocket mm for ${lock.name}`}
+                            onValueChange={(val) =>
+                              handleUpdateLock(lock.id, { femaleMm: val })
+                            }
+                            className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={0}
+                            max={80}
+                            step={0.5}
+                            allowDecimal
+                            value={lock.maleMm}
+                            aria-label={`Male tab mm for ${lock.name}`}
+                            onValueChange={(val) =>
+                              handleUpdateLock(lock.id, { maleMm: val })
+                            }
+                            className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={lock.description}
+                            aria-label={`Description for ${lock.name}`}
+                            onChange={(e) =>
+                              handleUpdateLock(lock.id, { description: e.target.value })
+                            }
+                            className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            disabled={settings.lockProfiles.length <= 1}
+                            onClick={() => handleDeleteLock(lock.id)}
+                            title="Delete lock profile"
+                            className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <form
+              onSubmit={handleAddLock}
+              className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Add Custom Longitudinal Lock
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Lock Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Grooved Seam"
+                    value={newLockName}
+                    onChange={(e) => setNewLockName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Female (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={80}
+                    step={0.5}
+                    allowDecimal
+                    value={newLockFemale}
+                    onValueChange={setNewLockFemale}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Male (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={80}
+                    step={0.5}
+                    allowDecimal
+                    value={newLockMale}
+                    onValueChange={setNewLockMale}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Notes
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Allowance notes"
+                    value={newLockDesc}
+                    onChange={(e) => setNewLockDesc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={!newLockName.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Lock
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* 02. TRANSVERSE FLANGES & CONNECTIONS */}
+        {activeSection === 'flanges' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Transverse Flange & Joint Connections
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure end-turn allowances applied to both ends of unfolded blanks (TDC/TDF, J-Flange, Companion Angle, Slip & Drive).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={itemCount === 0}
+                onClick={() => {
+                  onApplyFlangeToAll(settings.defaultFlangeType);
+                  flashNote(
+                    `Applied "${settings.defaultFlangeType}" to all ${itemCount} cutting list items.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Apply Default Flange to All Items ({itemCount})
+              </button>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Default</th>
+                    <th className="py-2.5 px-3">Flange / Joint Name</th>
+                    <th className="py-2.5 px-3 text-right">Allowance / End (mm)</th>
+                    <th className="py-2.5 px-3 text-right">Corners / End</th>
+                    <th className="py-2.5 px-3">Description</th>
+                    <th className="py-2.5 px-3 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {settings.flangeProfiles.map((fl) => {
+                    const isDefault = settings.defaultFlangeType === fl.name;
+                    return (
+                      <tr key={fl.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
+                        <td className="py-2 px-3">
+                          <button
+                            type="button"
+                            onClick={() => updateField('defaultFlangeType', fl.name)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                              isDefault
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
+                            }`}
+                          >
+                            {isDefault && <Check className="w-3 h-3" />}
+                            {isDefault ? 'Default' : 'Set Default'}
+                          </button>
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={fl.name}
+                            aria-label={`Flange name ${fl.name}`}
+                            onChange={(e) => handleUpdateFlange(fl.id, { name: e.target.value })}
+                            className="w-36 px-2 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={0}
+                            max={120}
+                            step={1}
+                            value={fl.allowanceMm}
+                            aria-label={`Allowance mm for ${fl.name}`}
+                            onValueChange={(val) =>
+                              handleUpdateFlange(fl.id, { allowanceMm: val })
+                            }
+                            className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={0}
+                            max={16}
+                            step={1}
+                            value={fl.cornersPerEnd ?? 0}
+                            aria-label={`Corners per end for ${fl.name}`}
+                            onValueChange={(val) =>
+                              handleUpdateFlange(fl.id, { cornersPerEnd: Math.round(val) })
+                            }
+                            className="w-16 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={fl.description}
+                            aria-label={`Description for ${fl.name}`}
+                            onChange={(e) =>
+                              handleUpdateFlange(fl.id, { description: e.target.value })
+                            }
+                            className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            disabled={settings.flangeProfiles.length <= 1}
+                            onClick={() => handleDeleteFlange(fl.id)}
+                            title="Delete flange profile"
+                            className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <form
+              onSubmit={handleAddFlange}
+              className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Add Custom Flange / End Connection
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Flange Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. TDF-40 Heavy"
+                    value={newFlangeName}
+                    onChange={(e) => setNewFlangeName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Allow (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={120}
+                    step={1}
+                    value={newFlangeAllow}
+                    onValueChange={setNewFlangeAllow}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Corners/End
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={16}
+                    step={1}
+                    value={newFlangeCorners}
+                    onValueChange={setNewFlangeCorners}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Description
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Flange specification"
+                    value={newFlangeDesc}
+                    onChange={(e) => setNewFlangeDesc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={!newFlangeName.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Flange
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* 03. STANDARD DUCT LENGTHS, FOLD DEFAULTS & FITTING GEOMETRY */}
+        {activeSection === 'dimensions' && (
+          <div className="space-y-6">
+            {/* Straight Joint Lengths & Default Fold Mode */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Standard Duct Lengths & Default Fold Strategy
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Configure standard straight duct lengths and the default 2-Part / 3-Part / 4-Part / Full-Wrap folding split when adding items.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Default Straight Duct Fold:
+                  </label>
+                  <select
+                    value={settings.defaultFoldLayoutMode ?? 'auto'}
+                    onChange={(e) =>
+                      updateField('defaultFoldLayoutMode', e.target.value as FoldLayoutMode)
+                    }
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="auto">Auto (Default 2-Part: 2×L or U+1)</option>
+                    <option value="l-wrapper">2-Part — 2× L-Wrapper (1+1)</option>
+                    <option value="u-fold">2-Part — U-Fold + Cover (U+1)</option>
+                    <option value="three-piece">3-Part — L-Wrap + 2 Plates</option>
+                    <option value="four-piece">4-Part — 4 Flat Sides (0 folds)</option>
+                    <option value="full-wrap">1-Part — Full 4-Wall Wrap (3 folds)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {settings.standardLengthsMm.map((len) => {
+                  const isActive = settings.maxDuctLengthMm === len;
+                  return (
+                    <div
+                      key={len}
+                      className={`inline-flex items-center rounded-md border overflow-hidden ${
+                        isActive
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => updateField('maxDuctLengthMm', len)}
+                        className="px-3 py-1.5 text-xs font-mono tabular-nums font-medium"
+                      >
+                        {len} mm
+                      </button>
+                      {settings.standardLengthsMm.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLength(len)}
+                          aria-label={`Remove ${len} mm preset`}
+                          className={`px-2 py-1.5 text-xs border-l ${
+                            isActive
+                              ? 'border-blue-500 hover:bg-blue-700 text-white'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-400 hover:text-red-600'
+                          }`}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Active Max Straight Joint Length (mm)
+                  </label>
+                  <NumericInput
+                    min={200}
+                    max={5000}
+                    step={1}
+                    value={settings.maxDuctLengthMm}
+                    onValueChange={(val) => updateField('maxDuctLengthMm', val)}
+                    className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <form onSubmit={handleAddLength} className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Add Standard Length Preset (mm)
+                    </label>
+                    <NumericInput
+                      min={200}
+                      max={5000}
+                      step={1}
+                      value={newLengthMm}
+                      onValueChange={setNewLengthMm}
+                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Length
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <hr className="border-slate-200 dark:border-slate-800" />
+
+            {/* Rectangular & Round Fitting Geometry Defaults */}
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Rectangular & Round Fitting Geometry Allowances
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Every fitting collar extension, throat radius, clinch tab, round gore collar, and V-notch relief used across 2D flat-pattern unfolding.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Elbow / Square Collar (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={5000}
+                    step={1}
+                    value={fd.straightCollarMm}
+                    onValueChange={(val) => updateFittingDefault('straightCollarMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Branch Clinch Tab (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={150}
+                    step={1}
+                    value={fd.branchClinchTabMm ?? 25}
+                    onValueChange={(val) => updateFittingDefault('branchClinchTabMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Sq-to-Round Collar (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={500}
+                    step={1}
+                    value={fd.squareToRoundCollarMm ?? 50}
+                    onValueChange={(val) => updateFittingDefault('squareToRoundCollarMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Corner V-Notch Relief (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={40}
+                    step={1}
+                    value={fd.cornerNotchMm}
+                    onValueChange={(val) => updateFittingDefault('cornerNotchMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Elbow Throat Radius (mm)
+                  </label>
+                  <NumericInput
+                    min={25}
+                    max={5000}
+                    step={1}
+                    value={fd.elbowThroatRadiusMm}
+                    onValueChange={(val) => updateFittingDefault('elbowThroatRadiusMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    End Cap Fold Hem (mm)
+                  </label>
+                  <NumericInput
+                    min={10}
+                    max={5000}
+                    step={1}
+                    value={fd.endCapHemMm}
+                    onValueChange={(val) => updateFittingDefault('endCapHemMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Offset Shift (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={5000}
+                    step={1}
+                    value={fd.offsetDefaultMm ?? 250}
+                    onValueChange={(val) => updateFittingDefault('offsetDefaultMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Fallback Offset Angle (°)
+                  </label>
+                  <NumericInput
+                    min={5}
+                    max={80}
+                    step={1}
+                    value={fd.offsetAngleDeg}
+                    onValueChange={(val) => updateFittingDefault('offsetAngleDeg', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Round Seam Lap (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={60}
+                    step={0.5}
+                    allowDecimal
+                    value={fd.roundLapMm ?? 15}
+                    onValueChange={(val) => updateFittingDefault('roundLapMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Round Elbow Collar Max (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={150}
+                    step={1}
+                    value={fd.roundElbowMaxCollarMm ?? 30}
+                    onValueChange={(val) => updateFittingDefault('roundElbowMaxCollarMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Round Elbow Gores
+                  </label>
+                  <select
+                    value={fd.defaultGoreCount ?? 5}
+                    onChange={(e) =>
+                      updateFittingDefault('defaultGoreCount', Number(e.target.value))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    {[3, 4, 5, 6, 7].map((g) => (
+                      <option key={g} value={g}>
+                        {g} Gores
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 04. SHEET METAL MATERIALS & GAUGES */}
+        {activeSection === 'materials' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Sheet Metal Materials & Gauge Library
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Edit thickness and density for galvanized iron or add custom grades like Stainless Steel 304, Aluminum 5052, or heavy-gauge 16G GI.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={itemCount === 0}
+                onClick={() => {
+                  onApplyGaugeToAll(settings.defaultGauge);
+                  flashNote(
+                    `Applied gauge "${settings.defaultGauge}" to all ${itemCount} cutting list items.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Apply Default Gauge to All Items ({itemCount})
+              </button>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Default</th>
+                    <th className="py-2.5 px-3">Code</th>
+                    <th className="py-2.5 px-3">Display Label</th>
+                    <th className="py-2.5 px-3">Material Grade</th>
+                    <th className="py-2.5 px-3 text-right">Thick (mm)</th>
+                    <th className="py-2.5 px-3 text-right">Density (kg/m³)</th>
+                    <th className="py-2.5 px-3 text-right">kg/m²</th>
+                    <th className="py-2.5 px-3 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {settings.gaugeProfiles.map((g) => {
+                    const isDefault = settings.defaultGauge === g.id;
+                    const kgPerSqM = (g.thicknessMm * g.densityKgM3) / 1000;
+                    return (
+                      <tr key={g.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
+                        <td className="py-2 px-3">
+                          <button
+                            type="button"
+                            onClick={() => updateField('defaultGauge', g.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                              isDefault
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
+                            }`}
+                          >
+                            {isDefault && <Check className="w-3 h-3" />}
+                            {isDefault ? 'Default' : 'Set Default'}
+                          </button>
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={g.id}
+                            aria-label={`Gauge code ${g.id}`}
+                            onChange={(e) => handleUpdateGauge(g.id, { id: e.target.value })}
+                            className="w-20 px-2 py-1 font-mono text-xs font-semibold rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={g.label}
+                            aria-label={`Display label for ${g.id}`}
+                            onChange={(e) => handleUpdateGauge(g.id, { label: e.target.value })}
+                            className="w-36 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={g.material}
+                            aria-label={`Material for ${g.id}`}
+                            onChange={(e) =>
+                              handleUpdateGauge(g.id, { material: e.target.value })
+                            }
+                            className="w-40 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={0.2}
+                            max={12}
+                            step={0.1}
+                            allowDecimal
+                            value={g.thicknessMm}
+                            aria-label={`Thickness mm for ${g.id}`}
+                            onValueChange={(val) =>
+                              handleUpdateGauge(g.id, { thicknessMm: val })
+                            }
+                            className="w-18 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <NumericInput
+                            min={1000}
+                            max={15000}
+                            step={10}
+                            value={g.densityKgM3}
+                            aria-label={`Density kg/m3 for ${g.id}`}
+                            onValueChange={(val) =>
+                              handleUpdateGauge(g.id, { densityKgM3: val })
+                            }
+                            className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {kgPerSqM.toFixed(2)}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            disabled={settings.gaugeProfiles.length <= 1}
+                            onClick={() => handleDeleteGauge(g.id)}
+                            title="Delete gauge profile"
+                            className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <form
+              onSubmit={handleAddGauge}
+              className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Add Custom Gauge / Sheet Metal Grade
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Code
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. SS304"
+                    value={newGaugeId}
+                    onChange={(e) => setNewGaugeId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Display Label
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. SS 304 (1.5 mm)"
+                    value={newGaugeLabel}
+                    onChange={(e) => setNewGaugeLabel(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Material Grade
+                  </label>
+                  <input
+                    type="text"
+                    value={newGaugeMaterial}
+                    onChange={(e) => setNewGaugeMaterial(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    mm
+                  </label>
+                  <NumericInput
+                    min={0.2}
+                    max={12}
+                    step={0.1}
+                    allowDecimal
+                    value={newGaugeThick}
+                    onValueChange={setNewGaugeThick}
+                    className="w-full px-2 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    kg/m³
+                  </label>
+                  <NumericInput
+                    min={1000}
+                    max={15000}
+                    step={10}
+                    value={newGaugeDensity}
+                    onValueChange={setNewGaugeDensity}
+                    className="w-full px-2 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={!newGaugeId.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Material
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* 05. SHEET STOCK, NESTING, CNC & DXF EXPORT */}
+        {activeSection === 'nesting-cnc' && (
+          <div className="space-y-6">
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Sheet Stock Presets & Interactive Nesting Defaults
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure sheet stock sizes, kerf/gap, edge trim, snap tolerance, rotation rules, and default sheet view mode.
                 </p>
               </div>
 
@@ -616,91 +1789,80 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 px-3">Default</th>
-                      <th className="py-2.5 px-3">Lock / Seam Name</th>
-                      <th className="py-2.5 px-3 text-right">Female Pocket (mm)</th>
-                      <th className="py-2.5 px-3 text-right">Male Tab (mm)</th>
-                      <th className="py-2.5 px-3">Shop Notes</th>
+                      <th className="py-2.5 px-3">Active</th>
+                      <th className="py-2.5 px-3">Stock Label</th>
+                      <th className="py-2.5 px-3 text-right">Width (mm)</th>
+                      <th className="py-2.5 px-3 text-right">Length (mm)</th>
                       <th className="py-2.5 px-3 text-right">Remove</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {settings.lockProfiles.map((lock) => {
-                      const isDefault = settings.seamType === lock.name;
+                    {settings.sheetPresets.map((preset) => {
+                      const isActive =
+                        settings.sheetWidthMm === preset.widthMm &&
+                        settings.sheetLengthMm === preset.lengthMm;
                       return (
-                        <tr key={lock.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
+                        <tr key={preset.id} className={isActive ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
                           <td className="py-2 px-3">
                             <button
                               type="button"
-                              onClick={() => updateField('seamType', lock.name)}
+                              onClick={() =>
+                                onUpdateSettings({
+                                  ...settings,
+                                  sheetWidthMm: preset.widthMm,
+                                  sheetLengthMm: preset.lengthMm,
+                                })
+                              }
                               className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
-                                isDefault
+                                isActive
                                   ? 'bg-blue-600 text-white border-blue-600'
                                   : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
                               }`}
                             >
-                              {isDefault && <Check className="w-3 h-3" />}
-                              {isDefault ? 'Active' : 'Set Active'}
+                              {isActive && <Check className="w-3 h-3" />}
+                              {isActive ? 'Active' : 'Use Stock'}
                             </button>
                           </td>
                           <td className="py-2 px-3">
                             <input
                               type="text"
-                              value={lock.name}
-                              aria-label={`Lock name ${lock.name}`}
-                              onChange={(e) => handleUpdateLock(lock.id, { name: e.target.value })}
-                              className="w-40 px-2 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              value={preset.label}
+                              onChange={(e) =>
+                                handleUpdateSheetPreset(preset.id, { label: e.target.value })
+                              }
+                              className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                             />
                           </td>
                           <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0}
-                              max={80}
-                              step={0.5}
-                              value={lock.femaleMm}
-                              aria-label={`Female pocket mm for ${lock.name}`}
-                              onChange={(e) =>
-                                handleUpdateLock(lock.id, {
-                                  femaleMm: Math.max(0, Number(e.target.value) || 0),
-                                })
+                            <NumericInput
+                              min={200}
+                              max={5000}
+                              step={1}
+                              value={preset.widthMm}
+                              onValueChange={(val) =>
+                                handleUpdateSheetPreset(preset.id, { widthMm: val })
                               }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                              className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                             />
                           </td>
                           <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0}
-                              max={80}
-                              step={0.5}
-                              value={lock.maleMm}
-                              aria-label={`Male tab mm for ${lock.name}`}
-                              onChange={(e) =>
-                                handleUpdateLock(lock.id, {
-                                  maleMm: Math.max(0, Number(e.target.value) || 0),
-                                })
+                            <NumericInput
+                              min={200}
+                              max={5000}
+                              step={1}
+                              value={preset.lengthMm}
+                              onValueChange={(val) =>
+                                handleUpdateSheetPreset(preset.id, { lengthMm: val })
                               }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={lock.description}
-                              aria-label={`Description for ${lock.name}`}
-                              onChange={(e) =>
-                                handleUpdateLock(lock.id, { description: e.target.value })
-                              }
-                              className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+                              className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                             />
                           </td>
                           <td className="py-2 px-3 text-right">
                             <button
                               type="button"
-                              disabled={settings.lockProfiles.length <= 1}
-                              onClick={() => handleDeleteLock(lock.id)}
-                              title="Delete lock profile"
+                              disabled={settings.sheetPresets.length <= 1}
+                              onClick={() => handleDeleteSheetPreset(preset.id)}
+                              title="Delete sheet stock preset"
                               className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -713,1060 +1875,688 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                 </table>
               </div>
 
-              {/* Add New Lock Profile Form */}
               <form
-                onSubmit={handleAddLock}
-                className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+                onSubmit={handleAddSheetPreset}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
               >
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Add Custom Longitudinal Lock
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    New Sheet Stock Label
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 1220 × 3050 mm (4′ × 10′)"
+                    value={newSheetLabel}
+                    onChange={(e) => setNewSheetLabel(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Lock Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Grooved Seam"
-                      value={newLockName}
-                      onChange={(e) => setNewLockName(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Female (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={80}
-                      step={0.5}
-                      value={newLockFemale}
-                      onChange={(e) => setNewLockFemale(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Male (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={80}
-                      step={0.5}
-                      value={newLockMale}
-                      onChange={(e) => setNewLockMale(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Notes
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Allowance notes"
-                      value={newLockDesc}
-                      onChange={(e) => setNewLockDesc(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={!newLockName.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Lock
-                    </button>
-                  </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Width (mm)
+                  </label>
+                  <NumericInput
+                    min={200}
+                    max={5000}
+                    step={1}
+                    value={newSheetWidth}
+                    onValueChange={setNewSheetWidth}
+                    className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Length (mm)
+                  </label>
+                  <NumericInput
+                    min={200}
+                    max={5000}
+                    step={1}
+                    value={newSheetLength}
+                    onValueChange={setNewSheetLength}
+                    className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <button
+                    type="submit"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Stock Sheet
+                  </button>
                 </div>
               </form>
-            </div>
-          )}
 
-          {/* 02. TRANSVERSE FLANGES & CONNECTIONS */}
-          {activeSection === 'flanges' && (
-            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Cutting Kerf / Gap (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={200}
+                    step={0.5}
+                    allowDecimal
+                    value={settings.partKerfMm}
+                    onValueChange={(val) => updateField('partKerfMm', val)}
+                    className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Sheet Edge Margin (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={500}
+                    step={1}
+                    value={settings.sheetMarginMm}
+                    onValueChange={(val) => updateField('sheetMarginMm', val)}
+                    className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Manual Drag Snap Tolerance (mm)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={40}
+                    step={1}
+                    value={fd.manualSnapToleranceMm ?? 10}
+                    onValueChange={(val) => updateFittingDefault('manualSnapToleranceMm', val)}
+                    className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Allowed Auto-Nest Rotation
+                  </label>
+                  <select
+                    value={settings.rotationMode}
+                    onChange={(e) =>
+                      updateField('rotationMode', e.target.value as RotationMode)
+                    }
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="0_180">0° / 180° only</option>
+                    <option value="0_90_180_270">0° / 90° / 180° / 270°</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Nest View Mode
+                  </label>
+                  <select
+                    value={fd.defaultNestViewMode ?? 'all'}
+                    onChange={(e) =>
+                      updateFittingDefault(
+                        'defaultNestViewMode',
+                        e.target.value as 'all' | 'single'
+                      )
+                    }
+                    className="w-full px-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="all">All Sheets Grid (Recommended)</option>
+                    <option value="single">Single Sheet Inspector</option>
+                  </select>
+                </div>
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.groupByGauge}
+                      onChange={(e) => updateField('groupByGauge', e.target.checked)}
+                      className="w-4 h-4 accent-blue-600 rounded"
+                    />
+                    <span>Group Sheets by Material Gauge</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <hr className="border-slate-200 dark:border-slate-800" />
+
+            {/* CNC Post-Processor & DXF Layer Options */}
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  CNC Post-Processor & DXF Export Layer Rules
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Full feed/rapid speeds, Z-heights, MARK etch output, and DXF annotation & inner-cut ordering.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Cut Feed Rate (mm/min)
+                  </label>
+                  <NumericInput
+                    min={500}
+                    max={25000}
+                    step={100}
+                    value={fd.cncFeedRateMmMin}
+                    onValueChange={(val) => updateFittingDefault('cncFeedRateMmMin', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Rapid Traverse (mm/min)
+                  </label>
+                  <NumericInput
+                    min={1000}
+                    max={40000}
+                    step={500}
+                    value={fd.cncRapidSpeedMmMin ?? 12000}
+                    onValueChange={(val) => updateFittingDefault('cncRapidSpeedMmMin', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Pierce Delay (s)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    allowDecimal
+                    value={fd.cncPierceDelaySec}
+                    onValueChange={(val) => updateFittingDefault('cncPierceDelaySec', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default G-Code Ext
+                  </label>
+                  <select
+                    value={fd.cncGcodeExtension ?? 'nc'}
+                    onChange={(e) =>
+                      updateFittingDefault(
+                        'cncGcodeExtension',
+                        e.target.value as 'nc' | 'tap'
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="nc">.nc (ISO / Fanuc)</option>
+                    <option value="tap">.tap (ShopSabre / Mach3)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Z-Pierce Height (mm)
+                  </label>
+                  <NumericInput
+                    min={0.5}
+                    max={25}
+                    step={0.5}
+                    allowDecimal
+                    value={fd.cncPierceHeightMm}
+                    onValueChange={(val) => updateFittingDefault('cncPierceHeightMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Z-Cut Height (mm)
+                  </label>
+                  <NumericInput
+                    min={0.2}
+                    max={20}
+                    step={0.5}
+                    allowDecimal
+                    value={fd.cncCutHeightMm}
+                    onValueChange={(val) => updateFittingDefault('cncCutHeightMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Z-Safe Clearance (mm)
+                  </label>
+                  <NumericInput
+                    min={5}
+                    max={100}
+                    step={1}
+                    value={fd.cncSafeZMm ?? 25}
+                    onValueChange={(val) => updateFittingDefault('cncSafeZMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    DXF Text Label Height (mm)
+                  </label>
+                  <NumericInput
+                    min={4}
+                    max={60}
+                    step={1}
+                    value={fd.dxfTextHeightMm ?? 14}
+                    onValueChange={(val) => updateFittingDefault('dxfTextHeightMm', val)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-slate-700 dark:text-slate-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fd.cncIncludeMarkEtch ?? false}
+                    onChange={(e) =>
+                      updateFittingDefault('cncIncludeMarkEtch', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Include Bend / MARK Etch Pass (M07/M09) in G-Code</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fd.dxfIncludeTextLabels ?? true}
+                    onChange={(e) =>
+                      updateFittingDefault('dxfIncludeTextLabels', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Include Part Tags on DXF Layer TEXT</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fd.dxfCutInnerFirst ?? true}
+                    onChange={(e) =>
+                      updateFittingDefault('dxfCutInnerFirst', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Order Slit Cuts & Internal Holes Before Outer Contour</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 06. COMMERCIAL QUOTATION & DRAWING TAKEOFF DEFAULTS */}
+        {activeSection === 'commercial' && (
+          <div className="space-y-6">
+            {/* Drawing Takeoff Defaults */}
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Drawing Takeoff & Tagging Rules
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure default tag naming and whether long straight duct runs extracted from drawings auto-split to Max Duct Length.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default New Item / Takeoff Tag Prefix
+                  </label>
+                  <input
+                    type="text"
+                    value={fd.defaultTagPrefix ?? 'SA-01'}
+                    onChange={(e) =>
+                      updateFittingDefault('defaultTagPrefix', e.target.value)
+                    }
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer pt-4">
+                  <input
+                    type="checkbox"
+                    checked={fd.autoSplitTakeoffRuns ?? true}
+                    onChange={(e) =>
+                      updateFittingDefault('autoSplitTakeoffRuns', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Auto-Split Straight Runs Over {settings.maxDuctLengthMm} mm During Takeoff</span>
+                </label>
+              </div>
+            </div>
+
+            <hr className="border-slate-200 dark:border-slate-800" />
+
+            {/* Commercial Quotation Defaults */}
+            <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Transverse Flange & Joint Connections
+                    Commercial Quotation Defaults (New Jobs & Sync)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Configure end-turn allowances applied to both ends of unfolded ductwork blanks (e.g. TDC/TDF, J-Flange, Companion Angle, Slip & Drive).
+                    Used when creating new jobs, or click &ldquo;Apply Defaults to Active Quote&rdquo; to push directly to the active quotation.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={itemCount === 0}
-                  onClick={() => {
-                    onApplyFlangeToAll(settings.defaultFlangeType);
-                    flashNote(
-                      `Applied "${settings.defaultFlangeType}" to all ${itemCount} cutting list items.`
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Apply Default Flange to All Items ({itemCount})
-                </button>
+
+                {onApplyQuoteDefaults && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyQuoteDefaults();
+                      flashNote('Applied quotation defaults to current job quote.');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Apply Defaults to Active Quote
+                  </button>
+                )}
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 px-3">Default</th>
-                      <th className="py-2.5 px-3">Flange / Joint Name</th>
-                      <th className="py-2.5 px-3 text-right">Allowance / End (mm)</th>
-                      <th className="py-2.5 px-3 text-right">Corners / End</th>
-                      <th className="py-2.5 px-3">Description</th>
-                      <th className="py-2.5 px-3 text-right">Remove</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {settings.flangeProfiles.map((fl) => {
-                      const isDefault = settings.defaultFlangeType === fl.name;
-                      return (
-                        <tr key={fl.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
-                          <td className="py-2 px-3">
-                            <button
-                              type="button"
-                              onClick={() => updateField('defaultFlangeType', fl.name)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
-                                isDefault
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
-                              }`}
-                            >
-                              {isDefault && <Check className="w-3 h-3" />}
-                              {isDefault ? 'Default' : 'Set Default'}
-                            </button>
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={fl.name}
-                              aria-label={`Flange name ${fl.name}`}
-                              onChange={(e) => handleUpdateFlange(fl.id, { name: e.target.value })}
-                              className="w-36 px-2 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0}
-                              max={120}
-                              step={1}
-                              value={fl.allowanceMm}
-                              aria-label={`Allowance mm for ${fl.name}`}
-                              onChange={(e) =>
-                                handleUpdateFlange(fl.id, {
-                                  allowanceMm: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0}
-                              max={16}
-                              step={1}
-                              value={fl.cornersPerEnd ?? 0}
-                              aria-label={`Corners per end for ${fl.name}`}
-                              onChange={(e) =>
-                                handleUpdateFlange(fl.id, {
-                                  cornersPerEnd: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                                })
-                              }
-                              className="w-16 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={fl.description}
-                              aria-label={`Description for ${fl.name}`}
-                              onChange={(e) =>
-                                handleUpdateFlange(fl.id, { description: e.target.value })
-                              }
-                              className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              disabled={settings.flangeProfiles.length <= 1}
-                              onClick={() => handleDeleteFlange(fl.id)}
-                              title="Delete flange profile"
-                              className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Currency
+                  </label>
+                  <select
+                    value={quoteDefaults.currencySymbol}
+                    onChange={(e) =>
+                      updateQuoteDefaults({ currencySymbol: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    {CURRENCIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c.trim()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Pricing Basis
+                  </label>
+                  <select
+                    value={quoteDefaults.basis}
+                    onChange={(e) =>
+                      updateQuoteDefaults({ basis: e.target.value as QuotationBasis })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="sqm">Fabricated Area (m² / Sqm)</option>
+                    <option value="sheets">Nested Sheets Required</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Fab Add-on (/m²)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={500}
+                    step={0.5}
+                    allowDecimal
+                    value={quoteDefaults.fabricationAddonPerSqM}
+                    onValueChange={(val) =>
+                      updateQuoteDefaults({ fabricationAddonPerSqM: val })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Corner Hardware Price (/pc)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={100}
+                    step={0.05}
+                    allowDecimal
+                    value={quoteDefaults.cornerUnitPrice}
+                    onValueChange={(val) =>
+                      updateQuoteDefaults({ cornerUnitPrice: val })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Delivery Fee
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={50000}
+                    step={10}
+                    allowDecimal
+                    value={quoteDefaults.deliveryFee}
+                    onValueChange={(val) => updateQuoteDefaults({ deliveryFee: val })}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Tax / VAT (%)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    max={40}
+                    step={0.5}
+                    allowDecimal
+                    value={quoteDefaults.taxPct}
+                    onValueChange={(val) => updateQuoteDefaults({ taxPct: val })}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Quote Validity (Days)
+                  </label>
+                  <NumericInput
+                    min={1}
+                    max={365}
+                    step={1}
+                    value={quoteDefaults.validityDays}
+                    onValueChange={(val) => updateQuoteDefaults({ validityDays: val })}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={quoteDefaults.includeCornersLine}
+                      onChange={(e) =>
+                        updateQuoteDefaults({ includeCornersLine: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-600 rounded"
+                    />
+                    <span>Bill Flange Corners Line</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 08. WORKSPACE, INTERFACE MODE & FULL BACKUPS */}
+        {activeSection === 'workspace' && (
+          <div className="space-y-5">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Workspace Preferences, Display Theme & Full Database Backups
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Switch between Simple / Advanced operator modes, toggle theme, or export/restore your full IndexedDB project library.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Operator Interface Mode
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Simple hides Takeoff/CNC/Master Settings for quick shop quoting; Advanced unlocks all CAM engineering controls.
+                </p>
+                {onSwitchInterfaceMode && (
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => onSwitchInterfaceMode('simple')}
+                      className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded ${
+                        interfaceMode === 'simple'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Simple Mode
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSwitchInterfaceMode('advanced')}
+                      className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded ${
+                        interfaceMode === 'advanced'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Advanced Mode
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <form
-                onSubmit={handleAddFlange}
-                className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+              <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Shop Display Theme
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Dark mode is recommended for CNC terminals and low-glare shop floor workstations.
+                </p>
+                {onToggleDark && (
+                  <button
+                    type="button"
+                    onClick={onToggleDark}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    {isDark ? (
+                      <>
+                        <Sun className="w-3.5 h-3.5 text-amber-400" />
+                        Switch to Light Theme
+                      </>
+                    ) : (
+                      <>
+                        <Moon className="w-3.5 h-3.5 text-slate-600" />
+                        Switch to Dark Theme
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Full Workspace Backup (IndexedDB)
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Export or restore all saved jobs, item library catalog, DXF templates, and settings.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {onExportWorkspaceJson && (
+                    <button
+                      type="button"
+                      onClick={onExportWorkspaceJson}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export All
+                    </button>
+                  )}
+                  {onTriggerWorkspaceImport && (
+                    <button
+                      type="button"
+                      onClick={onTriggerWorkspaceImport}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Restore All
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* BOTTOM TABS & DETAILS STRIP */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        {/* Horizontal Section Tabs Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800">
+          {SECTIONS.map((sec, idx) => {
+            const isActive = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setActiveSection(sec.id)}
+                className={`text-left px-3 py-2.5 transition-colors relative ${
+                  isActive
+                    ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300'
+                }`}
               >
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Add Custom Flange / End Connection
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 top-0 h-0.5 bg-blue-600 dark:bg-blue-400"
+                  />
+                )}
+                <div className="text-xs font-semibold truncate">
+                  0{idx + 1}. {sec.label}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Flange Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. TDF-40 Heavy"
-                      value={newFlangeName}
-                      onChange={(e) => setNewFlangeName(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Allow (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={120}
-                      step={1}
-                      value={newFlangeAllow}
-                      onChange={(e) => setNewFlangeAllow(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Corners/End
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={16}
-                      step={1}
-                      value={newFlangeCorners}
-                      onChange={(e) => setNewFlangeCorners(Number(e.target.value) || 0)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Description
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Flange specification"
-                      value={newFlangeDesc}
-                      onChange={(e) => setNewFlangeDesc(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={!newFlangeName.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Flange
-                    </button>
-                  </div>
+                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {sec.meta}
                 </div>
-              </form>
-            </div>
-          )}
+              </button>
+            );
+          })}
+        </div>
 
-          {/* 03. STANDARD DUCT LENGTHS & FITTING GEOMETRY DIMENSIONS */}
-          {activeSection === 'dimensions' && (
-            <div className="space-y-6">
-              <div className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Standard Duct Lengths & Auto-Split Rule
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Manage shop standard straight joint lengths. Straight runs longer than the active Max Duct Length automatically split during Drawing Takeoff and Flat-Pattern unfolding.
-                  </p>
-                </div>
+        {/* Project / Work Order Details & Active Standards Readout */}
+        <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <label
+              htmlFor="master-project-name"
+              className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+            >
+              Project Title:
+            </label>
+            <input
+              id="master-project-name"
+              type="text"
+              value={settings.projectName}
+              onChange={(e) => updateField('projectName', e.target.value)}
+              className="max-w-sm w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {settings.standardLengthsMm.map((len) => {
-                    const isActive = settings.maxDuctLengthMm === len;
-                    return (
-                      <div
-                        key={len}
-                        className={`inline-flex items-center rounded-md border overflow-hidden ${
-                          isActive
-                            ? 'border-blue-600 bg-blue-600 text-white'
-                            : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => updateField('maxDuctLengthMm', len)}
-                          className="px-3 py-1.5 text-xs font-mono tabular-nums font-medium"
-                        >
-                          {len} mm
-                        </button>
-                        {settings.standardLengthsMm.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteLength(len)}
-                            aria-label={`Remove ${len} mm preset`}
-                            className={`px-2 py-1.5 text-xs border-l ${
-                              isActive
-                                ? 'border-blue-500 hover:bg-blue-700 text-white'
-                                : 'border-slate-200 dark:border-slate-800 text-slate-400 hover:text-red-600'
-                            }`}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Active Max Straight Joint Length (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={200}
-                      max={5000}
-                      step={1}
-                      value={settings.maxDuctLengthMm}
-                      onChange={(e) =>
-                        updateField(
-                          'maxDuctLengthMm',
-                          Math.min(5000, Math.max(200, Number(e.target.value) || 1200))
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-
-                  <form onSubmit={handleAddLength} className="flex items-end gap-2">
-                    <div className="flex-1">
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Add Standard Length Preset (mm)
-                      </label>
-                      <input
-                        type="number"
-                        min={200}
-                        max={5000}
-                        step={1}
-                        value={newLengthMm}
-                        onChange={(e) =>
-                          setNewLengthMm(Math.min(5000, Math.max(200, Number(e.target.value) || 1200)))
-                        }
-                        className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Length
-                    </button>
-                  </form>
-                </div>
-              </div>
-
-              <hr className="border-slate-200 dark:border-slate-800" />
-
-              {/* Fitting Geometry & Dimension Allowances */}
-              <div className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Fitting Geometry & Default Allowances
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Control default fitting collars, elbow throat radii, end cap fold hems, offset angles, and flange corner notches used in 2D pattern unfolding.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Elbow / Square Collar Extension (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={5000}
-                      step={1}
-                      value={settings.fittingDefaults.straightCollarMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'straightCollarMm',
-                          Math.min(5000, Math.max(0, Number(e.target.value) || 0))
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Default Elbow Throat Radius (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={25}
-                      max={5000}
-                      step={1}
-                      value={settings.fittingDefaults.elbowThroatRadiusMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'elbowThroatRadiusMm',
-                          Math.min(5000, Math.max(25, Number(e.target.value) || 250))
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Default End Cap Fold Hem (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={10}
-                      max={5000}
-                      step={1}
-                      value={settings.fittingDefaults.endCapHemMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'endCapHemMm',
-                          Math.min(5000, Math.max(10, Number(e.target.value) || 35))
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Default Offset Dimension (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={5000}
-                      step={1}
-                      value={settings.fittingDefaults.offsetDefaultMm ?? 250}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'offsetDefaultMm',
-                          Math.min(5000, Math.max(0, Number(e.target.value) || 0))
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Corner Notch Relief (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={40}
-                      step={1}
-                      value={settings.fittingDefaults.cornerNotchMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'cornerNotchMm',
-                          Math.max(0, Number(e.target.value) || 0)
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 04. SHEET METAL MATERIALS & GAUGES */}
-          {activeSection === 'materials' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Sheet Metal Materials & Gauge Library
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Edit thickness and density for galvanized iron or add custom grades like Stainless Steel 304, Aluminum 5052, or heavy-gauge 16G GI.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={itemCount === 0}
-                  onClick={() => {
-                    onApplyGaugeToAll(settings.defaultGauge);
-                    flashNote(
-                      `Applied gauge "${settings.defaultGauge}" to all ${itemCount} cutting list items.`
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Apply Default Gauge to All Items ({itemCount})
-                </button>
-              </div>
-
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 px-3">Default</th>
-                      <th className="py-2.5 px-3">Code</th>
-                      <th className="py-2.5 px-3">Display Label</th>
-                      <th className="py-2.5 px-3">Material Grade</th>
-                      <th className="py-2.5 px-3 text-right">Thick (mm)</th>
-                      <th className="py-2.5 px-3 text-right">Density (kg/m³)</th>
-                      <th className="py-2.5 px-3 text-right">kg/m²</th>
-                      <th className="py-2.5 px-3 text-right">Remove</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {settings.gaugeProfiles.map((g) => {
-                      const isDefault = settings.defaultGauge === g.id;
-                      const kgPerSqM = (g.thicknessMm * g.densityKgM3) / 1000;
-                      return (
-                        <tr key={g.id} className={isDefault ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
-                          <td className="py-2 px-3">
-                            <button
-                              type="button"
-                              onClick={() => updateField('defaultGauge', g.id)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
-                                isDefault
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
-                              }`}
-                            >
-                              {isDefault && <Check className="w-3 h-3" />}
-                              {isDefault ? 'Default' : 'Set Default'}
-                            </button>
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={g.id}
-                              aria-label={`Gauge code ${g.id}`}
-                              onChange={(e) => handleUpdateGauge(g.id, { id: e.target.value })}
-                              className="w-20 px-2 py-1 font-mono text-xs font-semibold rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={g.label}
-                              aria-label={`Display label for ${g.id}`}
-                              onChange={(e) => handleUpdateGauge(g.id, { label: e.target.value })}
-                              className="w-36 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              value={g.material}
-                              aria-label={`Material for ${g.id}`}
-                              onChange={(e) =>
-                                handleUpdateGauge(g.id, { material: e.target.value })
-                              }
-                              className="w-40 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={0.2}
-                              max={12}
-                              step={0.1}
-                              value={g.thicknessMm}
-                              aria-label={`Thickness mm for ${g.id}`}
-                              onChange={(e) =>
-                                handleUpdateGauge(g.id, {
-                                  thicknessMm: Math.max(0.2, Number(e.target.value) || 0.6),
-                                })
-                              }
-                              className="w-18 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <input
-                              type="number"
-                              min={1000}
-                              max={15000}
-                              step={10}
-                              value={g.densityKgM3}
-                              aria-label={`Density kg/m3 for ${g.id}`}
-                              onChange={(e) =>
-                                handleUpdateGauge(g.id, {
-                                  densityKgM3: Math.max(1000, Number(e.target.value) || 7850),
-                                })
-                              }
-                              className="w-20 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            {kgPerSqM.toFixed(2)}
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              disabled={settings.gaugeProfiles.length <= 1}
-                              onClick={() => handleDeleteGauge(g.id)}
-                              title="Delete gauge profile"
-                              className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Add Custom Gauge / Material */}
-              <form
-                onSubmit={handleAddGauge}
-                className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
-              >
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Add Custom Gauge / Sheet Metal Grade
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Code
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. SS304"
-                      value={newGaugeId}
-                      onChange={(e) => setNewGaugeId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Display Label
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. SS 304 (1.5 mm)"
-                      value={newGaugeLabel}
-                      onChange={(e) => setNewGaugeLabel(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Material Grade
-                    </label>
-                    <input
-                      type="text"
-                      value={newGaugeMaterial}
-                      onChange={(e) => setNewGaugeMaterial(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-1">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      mm
-                    </label>
-                    <input
-                      type="number"
-                      min={0.2}
-                      max={12}
-                      step={0.1}
-                      value={newGaugeThick}
-                      onChange={(e) => setNewGaugeThick(Number(e.target.value) || 1.0)}
-                      className="w-full px-2 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-1">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      kg/m³
-                    </label>
-                    <input
-                      type="number"
-                      min={1000}
-                      max={15000}
-                      step={10}
-                      value={newGaugeDensity}
-                      onChange={(e) => setNewGaugeDensity(Number(e.target.value) || 7850)}
-                      className="w-full px-2 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={!newGaugeId.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Material
-                    </button>
-                  </div>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* 05. SHEET STOCK LIBRARY, NESTING & CNC DEFAULTS */}
-          {activeSection === 'nesting-cnc' && (
-            <div className="space-y-6">
-              <div className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Sheet Stock Presets & Nesting Defaults
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Define standard sheet stock formats available in Sheet Nesting, along with default kerf, edge trim margin, rotation rule, and gauge grouping.
-                  </p>
-                </div>
-
-                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        <th className="py-2.5 px-3">Active</th>
-                        <th className="py-2.5 px-3">Stock Label</th>
-                        <th className="py-2.5 px-3 text-right">Width (mm)</th>
-                        <th className="py-2.5 px-3 text-right">Length (mm)</th>
-                        <th className="py-2.5 px-3 text-right">Remove</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {settings.sheetPresets.map((preset) => {
-                        const isActive =
-                          settings.sheetWidthMm === preset.widthMm &&
-                          settings.sheetLengthMm === preset.lengthMm;
-                        return (
-                          <tr key={preset.id} className={isActive ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}>
-                            <td className="py-2 px-3">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateSettings({
-                                    ...settings,
-                                    sheetWidthMm: preset.widthMm,
-                                    sheetLengthMm: preset.lengthMm,
-                                  })
-                                }
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
-                                  isActive
-                                    ? 'bg-blue-600 text-white border-blue-600'
-                                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500'
-                                }`}
-                              >
-                                {isActive && <Check className="w-3 h-3" />}
-                                {isActive ? 'Active' : 'Use Stock'}
-                              </button>
-                            </td>
-                            <td className="py-2 px-3">
-                              <input
-                                type="text"
-                                value={preset.label}
-                                onChange={(e) =>
-                                  handleUpdateSheetPreset(preset.id, { label: e.target.value })
-                                }
-                                className="w-full min-w-44 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                              />
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              <input
-                                type="number"
-                                min={200}
-                                max={5000}
-                                step={1}
-                                value={preset.widthMm}
-                                onChange={(e) =>
-                                  handleUpdateSheetPreset(preset.id, {
-                                    widthMm: Math.min(5000, Math.max(200, Number(e.target.value) || 1220)),
-                                  })
-                                }
-                                className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                              />
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              <input
-                                type="number"
-                                min={200}
-                                max={5000}
-                                step={1}
-                                value={preset.lengthMm}
-                                onChange={(e) =>
-                                  handleUpdateSheetPreset(preset.id, {
-                                    lengthMm: Math.min(5000, Math.max(200, Number(e.target.value) || 2440)),
-                                  })
-                                }
-                                className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                              />
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              <button
-                                type="button"
-                                disabled={settings.sheetPresets.length <= 1}
-                                onClick={() => handleDeleteSheetPreset(preset.id)}
-                                title="Delete sheet stock preset"
-                                className="p-1.5 rounded text-slate-400 hover:text-red-600 disabled:opacity-30 hover:bg-red-50 dark:hover:bg-red-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Add Sheet Stock Preset */}
-                <form
-                  onSubmit={handleAddSheetPreset}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
-                >
-                  <div className="sm:col-span-5">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      New Sheet Stock Label
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 1220 × 3050 mm (4′ × 10′)"
-                      value={newSheetLabel}
-                      onChange={(e) => setNewSheetLabel(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Width (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={200}
-                      max={5000}
-                      step={1}
-                      value={newSheetWidth}
-                      onChange={(e) =>
-                        setNewSheetWidth(Math.min(5000, Math.max(200, Number(e.target.value) || 1220)))
-                      }
-                      className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                      Length (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={200}
-                      max={5000}
-                      step={1}
-                      value={newSheetLength}
-                      onChange={(e) =>
-                        setNewSheetLength(Math.min(5000, Math.max(200, Number(e.target.value) || 2440)))
-                      }
-                      className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <button
-                      type="submit"
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Stock Sheet
-                    </button>
-                  </div>
-                </form>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Cutting Kerf Gap (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={25}
-                      step={0.5}
-                      value={settings.partKerfMm}
-                      onChange={(e) =>
-                        updateField('partKerfMm', Math.max(0, Number(e.target.value) || 0))
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Sheet Edge Margin (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={settings.sheetMarginMm}
-                      onChange={(e) =>
-                        updateField('sheetMarginMm', Math.max(0, Number(e.target.value) || 0))
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Allowed Rotation
-                    </label>
-                    <select
-                      value={settings.rotationMode}
-                      onChange={(e) =>
-                        updateField('rotationMode', e.target.value as RotationMode)
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="0_180">0° / 180° only</option>
-                      <option value="0_90_180_270">0° / 90° / 180° / 270°</option>
-                    </select>
-                  </div>
-                  <div className="flex items-end pb-1.5">
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.groupByGauge}
-                        onChange={(e) => updateField('groupByGauge', e.target.checked)}
-                        className="w-4 h-4 accent-blue-600 rounded"
-                      />
-                      <span>Group Sheets by Gauge</span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              <hr className="border-slate-200 dark:border-slate-800" />
-
-              {/* Default CNC Plasma / Fiber Laser Parameters */}
-              <div className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Default CNC Plasma / Fiber Laser Post-Processor Settings
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Default feed rates and torch heights used when exporting .nc / .tap G-code.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Feed Rate (mm/min)
-                    </label>
-                    <input
-                      type="number"
-                      min={500}
-                      max={15000}
-                      step={200}
-                      value={settings.fittingDefaults.cncFeedRateMmMin}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'cncFeedRateMmMin',
-                          Math.max(500, Number(e.target.value) || 3600)
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Pierce Delay (s)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={5}
-                      step={0.1}
-                      value={settings.fittingDefaults.cncPierceDelaySec}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'cncPierceDelaySec',
-                          Math.max(0, Number(e.target.value) || 0)
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Z-Pierce Height (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      step={0.5}
-                      value={settings.fittingDefaults.cncPierceHeightMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'cncPierceHeightMm',
-                          Math.max(1, Number(e.target.value) || 3.5)
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Z-Cut Height (mm)
-                    </label>
-                    <input
-                      type="number"
-                      min={0.5}
-                      max={15}
-                      step={0.5}
-                      value={settings.fittingDefaults.cncCutHeightMm}
-                      onChange={(e) =>
-                        updateFittingDefault(
-                          'cncCutHeightMm',
-                          Math.max(0.5, Number(e.target.value) || 1.5)
-                        )
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+          <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Active Standards: {settings.maxDuctLengthMm} mm max · {settings.seamType} ·{' '}
+            {settings.defaultFlangeType} (+{activeFlangeAllowMm}mm) · Slits{' '}
+            {slitCfg.enabled ? 'ON' : 'OFF'} · {settings.defaultGauge}
+          </div>
         </div>
       </div>
     </div>

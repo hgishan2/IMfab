@@ -87,6 +87,29 @@ export interface SheetStockPreset {
   lengthMm: number;
 }
 
+export interface FlangeCollarSlitConfig {
+  enabled: boolean;
+  applyToFlanges: boolean;
+  applyToCollars: boolean;
+  style: 'single-cut' | 'relief-notch';
+  slotWidthMm: number;
+  depthOffsetMm: number;
+  shortenFoldMarkLine: boolean;
+}
+
+export interface QuotationDefaultsConfig {
+  currencySymbol: string;
+  basis: QuotationBasis;
+  cornerUnitPrice: number;
+  includeCornersLine: boolean;
+  deliveryFee: number;
+  taxPct: number;
+  discountPct: number;
+  validityDays: number;
+  fabricationAddonPerSqM: number;
+  notes: string;
+}
+
 export interface FittingGeometryDefaults {
   straightCollarMm: number;
   elbowThroatRadiusMm: number;
@@ -94,10 +117,26 @@ export interface FittingGeometryDefaults {
   offsetAngleDeg: number;
   offsetDefaultMm?: number;
   cornerNotchMm: number;
+  branchClinchTabMm?: number;
+  squareToRoundCollarMm?: number;
+  roundLapMm?: number;
+  roundElbowMaxCollarMm?: number;
+  defaultGoreCount?: number;
   cncFeedRateMmMin: number;
   cncPierceDelaySec: number;
   cncPierceHeightMm: number;
   cncCutHeightMm: number;
+  cncRapidSpeedMmMin?: number;
+  cncSafeZMm?: number;
+  cncIncludeMarkEtch?: boolean;
+  cncGcodeExtension?: 'nc' | 'tap';
+  dxfIncludeTextLabels?: boolean;
+  dxfTextHeightMm?: number;
+  dxfCutInnerFirst?: boolean;
+  manualSnapToleranceMm?: number;
+  defaultNestViewMode?: 'all' | 'single';
+  autoSplitTakeoffRuns?: boolean;
+  defaultTagPrefix?: string;
 }
 
 export type RotationMode = '0_180' | '0_90_180_270';
@@ -109,6 +148,7 @@ export interface FabricationSettings {
   defaultFlangeType: FlangeType;
   seamType: SeamType;
   defaultGauge: GaugeType;
+  defaultFoldLayoutMode?: FoldLayoutMode;
   sheetWidthMm: number;
   sheetLengthMm: number;
   sheetMarginMm: number;
@@ -120,6 +160,8 @@ export interface FabricationSettings {
   gaugeProfiles: GaugeSpec[];
   sheetPresets: SheetStockPreset[];
   fittingDefaults: FittingGeometryDefaults;
+  flangeCollarSlit?: FlangeCollarSlitConfig;
+  quotationDefaults?: QuotationDefaultsConfig;
 }
 
 export interface CustomDuctSnapshot {
@@ -230,6 +272,15 @@ export interface BendLine {
   angleDeg?: number;
 }
 
+export interface CutSegment {
+  id: string;
+  p1: Point2D;
+  p2: Point2D;
+  kind: 'flange-slit' | 'collar-slit';
+  depthMm: number;
+  label?: string;
+}
+
 export interface DimensionCallout {
   id: string;
   p1: Point2D;
@@ -266,6 +317,7 @@ export interface FlatPatternPart {
   outerContour: Point2D[];
   netContour?: Point2D[];
   innerHoles?: Point2D[][];
+  cutSegments?: CutSegment[];
   bendLines: BendLine[];
   dimensions: DimensionCallout[];
   bboxWidth: number;
@@ -287,6 +339,7 @@ export interface NestedPartInstance {
   placedHeight: number;
   transformedContour: Point2D[];
   transformedHoles?: Point2D[][];
+  transformedCutSegments?: CutSegment[];
   transformedBendLines: BendLine[];
 }
 

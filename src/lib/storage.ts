@@ -59,6 +59,7 @@ export function normalizeSettings(
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    defaultFoldLayoutMode: raw.defaultFoldLayoutMode ?? DEFAULT_SETTINGS.defaultFoldLayoutMode,
     standardLengthsMm:
       Array.isArray(raw.standardLengthsMm) && raw.standardLengthsMm.length > 0
         ? raw.standardLengthsMm
@@ -82,6 +83,14 @@ export function normalizeSettings(
     fittingDefaults: {
       ...DEFAULT_SETTINGS.fittingDefaults,
       ...(raw.fittingDefaults ?? {}),
+    },
+    flangeCollarSlit: {
+      ...DEFAULT_SETTINGS.flangeCollarSlit!,
+      ...(raw.flangeCollarSlit ?? {}),
+    },
+    quotationDefaults: {
+      ...DEFAULT_SETTINGS.quotationDefaults!,
+      ...(raw.quotationDefaults ?? {}),
     },
   };
 }

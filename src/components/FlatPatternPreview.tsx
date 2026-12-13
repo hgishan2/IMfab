@@ -26,6 +26,7 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
 
   const [showDimensions, setShowDimensions] = useState<boolean>(true);
   const [showBendLines, setShowBendLines] = useState<boolean>(true);
+  const [showSlitCuts, setShowSlitCuts] = useState<boolean>(true);
   const [showNetOutline, setShowNetOutline] = useState<boolean>(true);
 
   const safeIdx = selectedPartIdx < parts.length ? selectedPartIdx : 0;
@@ -52,7 +53,7 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
     pts.map((p) => `${p.x},${p.y}`).join(' ');
 
   const handleDownloadDXF = () => {
-    const dxf = generatePartDXF(activePart);
+    const dxf = generatePartDXF(activePart, settings);
     const safeTag = activePart.tagSystem.replace(/[^a-zA-Z0-9_-]/g, '_');
     triggerFileDownload(`${safeTag}_Item${activePart.sourceItemNo}_${activePart.partId}.dxf`, dxf);
   };
@@ -84,6 +85,14 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="text-rose-600 dark:text-rose-400 font-semibold">
                   Cutouts / Holes: {activePart.innerHoles!.length}
+                </span>
+              </>
+            )}
+            {(activePart.cutSegments?.length ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-cyan-700 dark:text-cyan-400 font-semibold">
+                  Slit Cuts: {activePart.cutSegments!.length}
                 </span>
               </>
             )}
@@ -148,6 +157,15 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
               className="accent-blue-600"
             />
             Bend & Fold Lines
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showSlitCuts}
+              onChange={(e) => setShowSlitCuts(e.target.checked)}
+              className="accent-blue-600"
+            />
+            Slit Cuts
           </label>
           <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
             <input
@@ -320,6 +338,42 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
               );
             })}
 
+          {/* Flange / Collar Slit Cuts (CNC Cut Passes Across Bend Lines) */}
+          {showSlitCuts &&
+            activePart.cutSegments?.map((seg) => {
+              const sw = Math.max(2, viewW * 0.003);
+              const mx = (seg.p1.x + seg.p2.x) / 2;
+              const my = (seg.p1.y + seg.p2.y) / 2;
+              const fontSize = Math.max(9, viewW * 0.013);
+              return (
+                <g key={seg.id}>
+                  <line
+                    x1={seg.p1.x}
+                    y1={seg.p1.y}
+                    x2={seg.p2.x}
+                    y2={seg.p2.y}
+                    stroke="#22d3ee"
+                    strokeWidth={sw}
+                    strokeLinecap="round"
+                  />
+                  <circle cx={seg.p1.x} cy={seg.p1.y} r={sw * 0.9} fill="#22d3ee" />
+                  {seg.label && (
+                    <text
+                      x={mx}
+                      y={my - fontSize * 0.35}
+                      textAnchor="middle"
+                      fill="#67e8f9"
+                      fontSize={fontSize}
+                      fontFamily="JetBrains Mono"
+                      fontWeight="600"
+                    >
+                      {seg.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
           {/* Engineering Dimension Callouts */}
           {showDimensions &&
             activePart.dimensions.map((dim) => {
@@ -401,6 +455,10 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-emerald-400 inline-block" />
               Flange Fold ({item.flangeType})
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-cyan-400 inline-block" />
+              Flange / Collar Slit Cut
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-slate-400 inline-block" />

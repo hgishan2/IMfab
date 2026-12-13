@@ -1,5 +1,6 @@
 import {
   BendLine,
+  CutSegment,
   DuctItem,
   FabricationSettings,
   FlatPatternPart,
@@ -29,6 +30,7 @@ interface ShapeVariant {
   localPoly: Point2D[];
   localHoles: Point2D[][];
   localBends: BendLine[];
+  localCuts: CutSegment[];
   edgeAabbs: AABB[];
   fillRatio: number;
   isNearRect: boolean;
@@ -79,9 +81,11 @@ function rotateContourAndBends(
   localPoly: Point2D[];
   localHoles: Point2D[][];
   localBends: BendLine[];
+  localCuts: CutSegment[];
 } {
   const norm = normalizeDeg(deg);
   const srcHoles = part.innerHoles ?? [];
+  const srcCuts = part.cutSegments ?? [];
   if (norm === 0 || norm === 90 || norm === 180 || norm === 270) {
     const d = norm as AutoRotationDeg;
     const w = d === 90 || d === 270 ? part.bboxHeight : part.bboxWidth;
@@ -98,6 +102,11 @@ function rotateContourAndBends(
         ...bl,
         p1: rotatePoint90(bl.p1, part.bboxWidth, part.bboxHeight, d),
         p2: rotatePoint90(bl.p2, part.bboxWidth, part.bboxHeight, d),
+      })),
+      localCuts: srcCuts.map((cs) => ({
+        ...cs,
+        p1: rotatePoint90(cs.p1, part.bboxWidth, part.bboxHeight, d),
+        p2: rotatePoint90(cs.p2, part.bboxWidth, part.bboxHeight, d),
       })),
     };
   }
@@ -145,6 +154,11 @@ function rotateContourAndBends(
       ...bl,
       p1: shift(rotRaw(bl.p1)),
       p2: shift(rotRaw(bl.p2)),
+    })),
+    localCuts: srcCuts.map((cs) => ({
+      ...cs,
+      p1: shift(rotRaw(cs.p1)),
+      p2: shift(rotRaw(cs.p2)),
     })),
   };
 }
@@ -205,7 +219,7 @@ function extractConcaveAnchors(
 }
 
 function buildShapeVariant(part: FlatPatternPart, rawDeg: RotationDeg): ShapeVariant {
-  const { deg, w, h, localPoly, localHoles, localBends } = rotateContourAndBends(part, rawDeg);
+  const { deg, w, h, localPoly, localHoles, localBends, localCuts } = rotateContourAndBends(part, rawDeg);
   const edgeAabbs: AABB[] = [];
   for (let i = 0; i < localPoly.length; i++) {
     const a = localPoly[i];
@@ -230,6 +244,7 @@ function buildShapeVariant(part: FlatPatternPart, rawDeg: RotationDeg): ShapeVar
     localPoly,
     localHoles,
     localBends,
+    localCuts,
     edgeAabbs,
     fillRatio,
     isNearRect,
@@ -459,7 +474,7 @@ function buildPlacedInstance(
   x: number,
   y: number
 ): PlacedPolygon {
-  const { part, deg, w, h, localPoly, localHoles, localBends, edgeAabbs } = variant;
+  const { part, deg, w, h, localPoly, localHoles, localBends, localCuts, edgeAabbs } = variant;
   const rx = Number(x.toFixed(2));
   const ry = Number(y.toFixed(2));
   const transformedOuter = localPoly.map((p) => translatePoint(p, rx, ry));
@@ -470,6 +485,11 @@ function buildPlacedInstance(
     ...bl,
     p1: translatePoint(bl.p1, rx, ry),
     p2: translatePoint(bl.p2, rx, ry),
+  }));
+  const transformedCuts = localCuts.map((cs) => ({
+    ...cs,
+    p1: translatePoint(cs.p1, rx, ry),
+    p2: translatePoint(cs.p2, rx, ry),
   }));
 
   return {
@@ -490,6 +510,7 @@ function buildPlacedInstance(
       transformedContour: transformedOuter,
       transformedHoles: transformedHoles.length > 0 ? transformedHoles : undefined,
       transformedBendLines: rotatedBends,
+      transformedCutSegments: transformedCuts.length > 0 ? transformedCuts : undefined,
     },
   };
 }
@@ -1502,7 +1523,7 @@ export function transformPlacedInstance(
   y: number,
   rotationDeg: number
 ): NestedPartInstance {
-  const { deg, w, h, localPoly, localHoles, localBends } = rotateContourAndBends(part, rotationDeg);
+  const { deg, w, h, localPoly, localHoles, localBends, localCuts } = rotateContourAndBends(part, rotationDeg);
   const rx = Number(x.toFixed(1));
   const ry = Number(y.toFixed(1));
 
@@ -1514,6 +1535,11 @@ export function transformPlacedInstance(
     ...bl,
     p1: translatePoint(bl.p1, rx, ry),
     p2: translatePoint(bl.p2, rx, ry),
+  }));
+  const transformedCutSegments = localCuts.map((cs) => ({
+    ...cs,
+    p1: translatePoint(cs.p1, rx, ry),
+    p2: translatePoint(cs.p2, rx, ry),
   }));
 
   return {
@@ -1527,6 +1553,7 @@ export function transformPlacedInstance(
     transformedContour,
     transformedHoles: transformedHoles.length > 0 ? transformedHoles : undefined,
     transformedBendLines,
+    transformedCutSegments: transformedCutSegments.length > 0 ? transformedCutSegments : undefined,
   };
 }
 
