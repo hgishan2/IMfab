@@ -11,7 +11,9 @@ import {
   RotateCcw,
   RotateCw,
   Square,
+  Trash2,
   TrendingDown,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -25,21 +27,28 @@ import {
 } from '../types/duct';
 import { getGaugeSpec, KERF_PRESETS } from '../lib/constants';
 import {
+  findFirstValidSpotOnSheet,
+  isInstancePlacementValid,
   NestingResult,
   runSheetNesting,
   transformPlacedInstance,
   validateSheetPartPlacements,
 } from '../lib/nesting';
 import { computeCornerRequirements } from '../lib/unfolding';
+import { NumericInput } from './NumericInput';
 
 interface SheetNestingTabProps {
   items: DuctItem[];
   settings: FabricationSettings;
   nesting?: NestingResult;
+  removedParts?: NestedPartInstance[];
   isManualActive?: boolean;
   simpleMode?: boolean;
   onUpdateSettings: (next: FabricationSettings) => void;
-  onCommitManualSheets?: (sheets: NestedSheet[]) => void;
+  onCommitManualSheets?: (
+    sheets: NestedSheet[],
+    removedInstanceIds?: string[]
+  ) => void;
   onResetAutoNest?: () => void;
   onSelectCuttingItem: (itemId: string) => void;
   onGoToExport: () => void;
@@ -74,6 +83,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   items,
   settings,
   nesting: externalNesting,
+  removedParts = [],
   isManualActive = false,
   simpleMode = false,
   onUpdateSettings,
@@ -89,6 +99,11 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   );
   const nesting = externalNesting ?? fallbackNesting!;
 
+  const currentRemovedIds = useMemo(
+    () => removedParts.map((p) => p.instanceId),
+    [removedParts]
+  );
+
   const cornerSummary = useMemo(
     () => computeCornerRequirements(items, settings),
     [items, settings]
@@ -98,7 +113,11 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [hoveredPart, setHoveredPart] = useState<NestedPartInstance | null>(null);
-  const [viewMode, setViewMode] = useState<'single' | 'grid'>('single');
+  const [viewMode, setViewMode] = useState<'single' | 'grid'>('grid');
+  const [actionNotice, setActionNotice] = useState<{
+    type: 'warn' | 'info';
+    text: string;
+  } | null>(null);
 
   // Interactive Zoom & Pan for single sheet viewer
   const [zoom, setZoom] = useState<number>(1);
@@ -241,11 +260,194 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     }
     if (bestDy <= tol) y = snappedY;
 
-    // Keep comfortably near the sheet viewport so part cannot get lost off-canvas
-    x = Math.max(-sheet.sheetLengthMm * 0.25, Math.min(sheet.sheetLengthMm * 1.1, x));
-    y = Math.max(-sheet.sheetWidthMm * 0.25, Math.min(sheet.sheetWidthMm * 1.1, y));
+    const minX = margin;
+    const minY = margin;
+    const maxX = Math.max(margin, sheet.sheetLengthMm - margin - inst.placedWidth);
+    const maxY = Math.max(margin, sheet.sheetWidthMm - margin - inst.placedHeight);
+    x = Math.max(minX, Math.min(maxX, x));
+    y = Math.max(minY, Math.min(maxY, y));
 
     return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
+  };
+
+  /**
+   * Resolves the closest valid non-overlapping, gap-respecting position along a drag/move step.
+   */
+  const resolveNonOverlappingMove = (
+    sheet: NestedSheet,
+    orig: NestedPartInstance,
+    curX: number,
+    curY: number,
+    candX: number,
+    candY: number
+  ): { x: number; y: number; blocked: boolean } => {
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
+    const maxX = Math.max(margin, sheet.sheetLengthMm - margin - orig.placedWidth);
+    const maxY = Math.max(margin, sheet.sheetWidthMm - margin - orig.placedHeight);
+    const tx = Number(Math.max(margin, Math.min(maxX, candX)).toFixed(1));
+    const ty = Number(Math.max(margin, Math.min(maxY, candY)).toFixed(1));
+
+    const direct = isInstancePlacementValid(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      tx,
+      ty,
+      orig.rotationDeg,
+      margin,
+      kerf
+    );
+    if (direct.valid) {
+      return { x: tx, y: ty, blocked: false };
+    }
+
+    // Try axis-sliding so dragged part glides cleanly along neighbor edges
+    const slideX = isInstancePlacementValid(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      tx,
+      curY,
+      orig.rotationDeg,
+      margin,
+      kerf
+    );
+    if (slideX.valid) {
+      return { x: tx, y: curY, blocked: true };
+    }
+
+    const slideY = isInstancePlacementValid(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      curX,
+      ty,
+      orig.rotationDeg,
+      margin,
+      kerf
+    );
+    if (slideY.valid) {
+      return { x: curX, y: ty, blocked: true };
+    }
+
+    // Binary interpolation up to the exact kerf cushion from cur -> target
+    const curValid = isInstancePlacementValid(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      curX,
+      curY,
+      orig.rotationDeg,
+      margin,
+      kerf
+    ).valid;
+
+    if (curValid) {
+      let lo = 0;
+      let hi = 1;
+      let bestX = curX;
+      let bestY = curY;
+      for (let iter = 0; iter < 5; iter++) {
+        const mid = (lo + hi) * 0.5;
+        const mx = Number((curX + (tx - curX) * mid).toFixed(1));
+        const my = Number((curY + (ty - curY) * mid).toFixed(1));
+        if (
+          isInstancePlacementValid(
+            sheet,
+            orig.part,
+            orig.instanceId,
+            mx,
+            my,
+            orig.rotationDeg,
+            margin,
+            kerf
+          ).valid
+        ) {
+          lo = mid;
+          bestX = mx;
+          bestY = my;
+        } else {
+          hi = mid;
+        }
+      }
+      return { x: bestX, y: bestY, blocked: true };
+    }
+
+    return { x: curX, y: curY, blocked: true };
+  };
+
+  /**
+   * Validates and resolves rotation around center (or nearest collision-free clearance pocket nearby).
+   */
+  const resolveNonOverlappingRotation = (
+    sheet: NestedSheet,
+    orig: NestedPartInstance,
+    centerMm: { x: number; y: number },
+    targetRotDeg: number
+  ): { valid: boolean; x: number; y: number; rotDeg: number; reason?: 'bounds' | 'overlap' } => {
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
+    const nextRot = Number((((targetRotDeg % 360) + 360) % 360).toFixed(1));
+    const rotated = transformPlacedInstance(
+      orig.part,
+      orig.instanceId,
+      orig.x,
+      orig.y,
+      nextRot
+    );
+
+    const usableW = sheet.sheetLengthMm - margin * 2;
+    const usableH = sheet.sheetWidthMm - margin * 2;
+    if (rotated.placedWidth > usableW + 0.01 || rotated.placedHeight > usableH + 0.01) {
+      return { valid: false, x: orig.x, y: orig.y, rotDeg: orig.rotationDeg, reason: 'bounds' };
+    }
+
+    const candX = Number(
+      Math.max(
+        margin,
+        Math.min(sheet.sheetLengthMm - margin - rotated.placedWidth, centerMm.x - rotated.placedWidth / 2)
+      ).toFixed(1)
+    );
+    const candY = Number(
+      Math.max(
+        margin,
+        Math.min(sheet.sheetWidthMm - margin - rotated.placedHeight, centerMm.y - rotated.placedHeight / 2)
+      ).toFixed(1)
+    );
+
+    const direct = isInstancePlacementValid(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      candX,
+      candY,
+      nextRot,
+      margin,
+      kerf
+    );
+    if (direct.valid) {
+      return { valid: true, x: candX, y: candY, rotDeg: nextRot };
+    }
+
+    const nearby = findFirstValidSpotOnSheet(
+      sheet,
+      orig.part,
+      orig.instanceId,
+      nextRot,
+      margin,
+      kerf,
+      {
+        preferredAnchor: { x: candX, y: candY },
+        allowFallbackRotations: false,
+        maxOffsetFromAnchor: Math.max(95, kerf + 60),
+      }
+    );
+    if (nearby) {
+      return { valid: true, x: nearby.x, y: nearby.y, rotDeg: nearby.rotationDeg };
+    }
+
+    return { valid: false, x: orig.x, y: orig.y, rotDeg: orig.rotationDeg, reason: 'overlap' };
   };
 
   const commitUpdatedInstance = (
@@ -254,56 +456,100 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     nextX: number,
     nextY: number,
     nextRot: number
-  ) => {
-    if (!onCommitManualSheets) return;
+  ): boolean => {
+    if (!onCommitManualSheets) return false;
+    const targetSheet = nesting.sheets.find((sh) => sh.sheetId === sheetId);
+    const orig = targetSheet?.parts.find((p) => p.instanceId === instanceId);
+    if (!targetSheet || !orig) return false;
+
     const normalizedRot = Number((((nextRot % 360) + 360) % 360).toFixed(1));
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
+
+    const rotated = transformPlacedInstance(
+      orig.part,
+      orig.instanceId,
+      nextX,
+      nextY,
+      normalizedRot
+    );
+    const clampedX = Number(
+      Math.max(
+        margin,
+        Math.min(Math.max(margin, targetSheet.sheetLengthMm - margin - rotated.placedWidth), nextX)
+      ).toFixed(1)
+    );
+    const clampedY = Number(
+      Math.max(
+        margin,
+        Math.min(Math.max(margin, targetSheet.sheetWidthMm - margin - rotated.placedHeight), nextY)
+      ).toFixed(1)
+    );
+
+    const check = isInstancePlacementValid(
+      targetSheet,
+      orig.part,
+      instanceId,
+      clampedX,
+      clampedY,
+      normalizedRot,
+      margin,
+      kerf
+    );
+    if (!check.valid) {
+      setActionNotice({
+        type: 'warn',
+        text:
+          check.reason === 'bounds'
+            ? `Blocked: exceeds usable sheet bounds (${margin} mm edge margin).`
+            : `Blocked: cannot overlap another part or violate ${kerf} mm gap.`,
+      });
+      return false;
+    }
+
+    setActionNotice(null);
     const nextSheets = nesting.sheets.map((sh) => {
       if (sh.sheetId !== sheetId) return sh;
       return {
         ...sh,
         parts: sh.parts.map((inst) =>
           inst.instanceId === instanceId
-            ? transformPlacedInstance(inst.part, inst.instanceId, nextX, nextY, normalizedRot)
+            ? transformPlacedInstance(inst.part, inst.instanceId, clampedX, clampedY, normalizedRot)
             : inst
         ),
       };
     });
-    onCommitManualSheets(nextSheets);
+    onCommitManualSheets(nextSheets, currentRemovedIds);
+    return true;
   };
 
   const applyAngleAroundCenter = (targetDeg: number) => {
     if (!activeSheet || !selectedPart) return;
-    const nextRot = Number((((targetDeg % 360) + 360) % 360).toFixed(1));
-    const oldCx = selectedPart.x + selectedPart.placedWidth / 2;
-    const oldCy = selectedPart.y + selectedPart.placedHeight / 2;
-    const rotated = transformPlacedInstance(
-      selectedPart.part,
-      selectedPart.instanceId,
-      selectedPart.x,
-      selectedPart.y,
-      nextRot
+    const res = resolveNonOverlappingRotation(
+      activeSheet,
+      selectedPart,
+      {
+        x: selectedPart.x + selectedPart.placedWidth / 2,
+        y: selectedPart.y + selectedPart.placedHeight / 2,
+      },
+      targetDeg
     );
-    const margin = settings.sheetMarginMm;
-    const clampedX = Math.max(
-      margin,
-      Math.min(
-        activeSheet.sheetLengthMm - margin - rotated.placedWidth,
-        oldCx - rotated.placedWidth / 2
-      )
-    );
-    const clampedY = Math.max(
-      margin,
-      Math.min(
-        activeSheet.sheetWidthMm - margin - rotated.placedHeight,
-        oldCy - rotated.placedHeight / 2
-      )
-    );
+    if (!res.valid) {
+      setActionNotice({
+        type: 'warn',
+        text:
+          res.reason === 'bounds'
+            ? `Cannot rotate to ${Math.round(targetDeg)}°: part would exceed sheet bounds.`
+            : `Rotation blocked: no collision-free clearance (${settings.partKerfMm} mm gap) nearby.`,
+      });
+      return;
+    }
     commitUpdatedInstance(
       activeSheet.sheetId,
       selectedPart.instanceId,
-      clampedX,
-      clampedY,
-      nextRot
+      res.x,
+      res.y,
+      res.rotDeg
     );
   };
 
@@ -312,72 +558,411 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     applyAngleAroundCenter(selectedPart.rotationDeg + deltaDeg);
   };
 
-  const handleMoveSelectedToSheet = (targetValue: string) => {
-    if (!activeSheet || !selectedPart || !onCommitManualSheets) return;
-    if (targetValue === activeSheet.sheetId) return;
+  const handleRemovePartInstance = (sheetId: string, instanceId: string) => {
+    if (!onCommitManualSheets) return;
+    const srcSheet = nesting.sheets.find((sh) => sh.sheetId === sheetId);
+    const removedInst = srcSheet?.parts.find((p) => p.instanceId === instanceId);
+    if (!srcSheet || !removedInst) return;
 
-    const movingInst = transformPlacedInstance(
-      selectedPart.part,
-      selectedPart.instanceId,
-      settings.sheetMarginMm,
-      settings.sheetMarginMm,
-      selectedPart.rotationDeg
+    const remainingPartsOnSheet = srcSheet.parts.filter(
+      (p) => p.instanceId !== instanceId
     );
+    const nextSheets = nesting.sheets
+      .map((sh) =>
+        sh.sheetId === sheetId
+          ? { ...sh, parts: remainingPartsOnSheet }
+          : sh
+      )
+      .filter((sh) => sh.parts.length > 0 || sh.oversizedParts.length > 0);
+
+    const nextRemovedIds = Array.from(new Set([...currentRemovedIds, instanceId]));
+    onCommitManualSheets(nextSheets, nextRemovedIds);
+
+    if (selectedInstanceId === instanceId) {
+      setSelectedInstanceId(remainingPartsOnSheet[0]?.instanceId ?? null);
+    }
+    if (hoveredPart?.instanceId === instanceId) {
+      setHoveredPart(null);
+    }
+    setActionNotice({
+      type: 'info',
+      text: `Removed #${removedInst.part.sourceItemNo} ${removedInst.part.partName} from ${sheetId}. Utilization recalculated.`,
+    });
+  };
+
+  const handleRestoreRemovedPart = (instanceId: string, forceNewSheet = false) => {
+    if (!onCommitManualSheets) return;
+    const inst = removedParts.find((r) => r.instanceId === instanceId);
+    if (!inst) return;
+
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
+    const nextRemovedIds = currentRemovedIds.filter((id) => id !== instanceId);
+
+    const buildBlankSheet = (idx: number): NestedSheet => ({
+      sheetIndex: idx,
+      sheetId: `SH-${String(idx).padStart(2, '0')}-${inst.part.gauge}`,
+      gauge: inst.part.gauge,
+      sheetWidthMm: settings.sheetWidthMm,
+      sheetLengthMm: settings.sheetLengthMm,
+      parts: [],
+      usedAreaMm2: 0,
+      grossSheetAreaMm2: settings.sheetWidthMm * settings.sheetLengthMm,
+      utilizationPct: 0,
+      scrapPct: 100,
+      totalWeightKg: 0,
+      oversizedParts: [],
+    });
+
+    if (!forceNewSheet && nesting.sheets.length > 0) {
+      if (viewMode === 'single' && activeSheet) {
+        if (
+          settings.groupByGauge &&
+          activeSheet.gauge !== 'MIXED' &&
+          activeSheet.gauge !== inst.part.gauge
+        ) {
+          setActionNotice({
+            type: 'warn',
+            text: `Cannot place #${inst.part.sourceItemNo} (${inst.part.gauge}) onto ${activeSheet.sheetId} (${activeSheet.gauge}) while "Group sheets by Gauge" is active. Uncheck gauge grouping, switch sheets, or use "+New".`,
+          });
+          return;
+        }
+        const spot = findFirstValidSpotOnSheet(
+          activeSheet,
+          inst.part,
+          inst.instanceId,
+          inst.rotationDeg,
+          margin,
+          kerf,
+          { allowFallbackRotations: true }
+        );
+        if (!spot) {
+          setActionNotice({
+            type: 'warn',
+            text: `No collision-free space on ${activeSheet.sheetId} with ${kerf} mm gap. Move parts to clear space, switch sheets, or click "+New".`,
+          });
+          return;
+        }
+        const placed = transformPlacedInstance(
+          inst.part,
+          inst.instanceId,
+          spot.x,
+          spot.y,
+          spot.rotationDeg
+        );
+        const nextSheets = nesting.sheets.map((sh) =>
+          sh.sheetId === activeSheet.sheetId
+            ? { ...sh, parts: [...sh.parts, placed] }
+            : sh
+        );
+        onCommitManualSheets(nextSheets, nextRemovedIds);
+        setSelectedSheetId(activeSheet.sheetId);
+        setSelectedInstanceId(inst.instanceId);
+        setActionNotice({
+          type: 'info',
+          text: `Placed #${inst.part.sourceItemNo} ${inst.part.partName} onto ${activeSheet.sheetId} (X:${Math.round(spot.x)}, Y:${Math.round(spot.y)}).`,
+        });
+        return;
+      }
+
+      const candidateSheets: NestedSheet[] = [];
+      if (activeSheet) candidateSheets.push(activeSheet);
+      for (const sh of nesting.sheets) {
+        if (sh.sheetId !== activeSheet?.sheetId) candidateSheets.push(sh);
+      }
+
+      for (const targetSheet of candidateSheets) {
+        if (
+          settings.groupByGauge &&
+          targetSheet.gauge !== 'MIXED' &&
+          targetSheet.gauge !== inst.part.gauge
+        ) {
+          continue;
+        }
+        const spot = findFirstValidSpotOnSheet(
+          targetSheet,
+          inst.part,
+          inst.instanceId,
+          inst.rotationDeg,
+          margin,
+          kerf,
+          { allowFallbackRotations: true }
+        );
+        if (spot) {
+          const placed = transformPlacedInstance(
+            inst.part,
+            inst.instanceId,
+            spot.x,
+            spot.y,
+            spot.rotationDeg
+          );
+          const nextSheets = nesting.sheets.map((sh) =>
+            sh.sheetId === targetSheet.sheetId
+              ? { ...sh, parts: [...sh.parts, placed] }
+              : sh
+          );
+          onCommitManualSheets(nextSheets, nextRemovedIds);
+          setSelectedSheetId(targetSheet.sheetId);
+          setSelectedInstanceId(inst.instanceId);
+          setActionNotice({
+            type: 'info',
+            text: `Placed #${inst.part.sourceItemNo} ${inst.part.partName} onto ${targetSheet.sheetId}.`,
+          });
+          return;
+        }
+      }
+    }
+
+    // Place onto a brand-new sheet
+    const blankSheet = buildBlankSheet(nesting.sheets.length + 1);
+    const blankSpot = findFirstValidSpotOnSheet(
+      blankSheet,
+      inst.part,
+      inst.instanceId,
+      inst.rotationDeg,
+      margin,
+      kerf,
+      { allowFallbackRotations: true }
+    );
+    if (!blankSpot) {
+      setActionNotice({
+        type: 'warn',
+        text: `Cannot restore #${inst.part.sourceItemNo}: blank exceeds current stock sheet usable bed.`,
+      });
+      return;
+    }
+
+    const placed = transformPlacedInstance(
+      inst.part,
+      inst.instanceId,
+      blankSpot.x,
+      blankSpot.y,
+      blankSpot.rotationDeg
+    );
+    blankSheet.parts = [placed];
+    const nextSheets = [...nesting.sheets, blankSheet];
+    onCommitManualSheets(nextSheets, nextRemovedIds);
+    setSelectedSheetId(blankSheet.sheetId);
+    setSelectedInstanceId(inst.instanceId);
+    setActionNotice({
+      type: 'info',
+      text: `Restored #${inst.part.sourceItemNo} ${inst.part.partName} onto new sheet ${blankSheet.sheetId}.`,
+    });
+  };
+
+  const handleRestoreAllRemovedParts = () => {
+    if (!onCommitManualSheets || removedParts.length === 0) return;
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
+    const workingSheets: NestedSheet[] = nesting.sheets.map((sh) => ({
+      ...sh,
+      parts: [...sh.parts],
+    }));
+
+    const sortedRemoved = [...removedParts].sort(
+      (a, b) => b.part.grossAreaMm2 - a.part.grossAreaMm2
+    );
+    const stillRemoved: string[] = [];
+
+    for (const inst of sortedRemoved) {
+      let placedOk = false;
+      for (const sh of workingSheets) {
+        if (
+          settings.groupByGauge &&
+          sh.gauge !== 'MIXED' &&
+          sh.gauge !== inst.part.gauge
+        ) {
+          continue;
+        }
+        const spot = findFirstValidSpotOnSheet(
+          sh,
+          inst.part,
+          inst.instanceId,
+          inst.rotationDeg,
+          margin,
+          kerf,
+          { allowFallbackRotations: true }
+        );
+        if (spot) {
+          sh.parts.push(
+            transformPlacedInstance(
+              inst.part,
+              inst.instanceId,
+              spot.x,
+              spot.y,
+              spot.rotationDeg
+            )
+          );
+          placedOk = true;
+          break;
+        }
+      }
+
+      if (!placedOk) {
+        const blank: NestedSheet = {
+          sheetIndex: workingSheets.length + 1,
+          sheetId: `SH-${String(workingSheets.length + 1).padStart(2, '0')}-${inst.part.gauge}`,
+          gauge: inst.part.gauge,
+          sheetWidthMm: settings.sheetWidthMm,
+          sheetLengthMm: settings.sheetLengthMm,
+          parts: [],
+          usedAreaMm2: 0,
+          grossSheetAreaMm2: settings.sheetWidthMm * settings.sheetLengthMm,
+          utilizationPct: 0,
+          scrapPct: 100,
+          totalWeightKg: 0,
+          oversizedParts: [],
+        };
+        const spot = findFirstValidSpotOnSheet(
+          blank,
+          inst.part,
+          inst.instanceId,
+          inst.rotationDeg,
+          margin,
+          kerf,
+          { allowFallbackRotations: true }
+        );
+        if (spot) {
+          blank.parts.push(
+            transformPlacedInstance(
+              inst.part,
+              inst.instanceId,
+              spot.x,
+              spot.y,
+              spot.rotationDeg
+            )
+          );
+          workingSheets.push(blank);
+          placedOk = true;
+        }
+      }
+
+      if (!placedOk) {
+        stillRemoved.push(inst.instanceId);
+      }
+    }
+
+    onCommitManualSheets(workingSheets, stillRemoved);
+    setActionNotice({
+      type: stillRemoved.length > 0 ? 'warn' : 'info',
+      text:
+        stillRemoved.length > 0
+          ? `Restored ${sortedRemoved.length - stillRemoved.length} part(s); ${stillRemoved.length} oversized part(s) exceed stock dimensions.`
+          : `Restored all ${sortedRemoved.length} removed part(s) without overlaps.`,
+    });
+  };
+
+  const handleMovePartToSheet = (
+    fromSheetId: string,
+    instanceId: string,
+    targetValue: string
+  ) => {
+    if (!onCommitManualSheets) return;
+    if (targetValue === fromSheetId) return;
+
+    const srcSheet = nesting.sheets.find((sh) => sh.sheetId === fromSheetId);
+    const inst = srcSheet?.parts.find((p) => p.instanceId === instanceId);
+    if (!srcSheet || !inst) return;
+
+    const margin = settings.sheetMarginMm;
+    const kerf = settings.partKerfMm;
 
     if (targetValue === '__NEW__') {
-      const nextIdx = nesting.sheets.length + 1;
-      const newSheetId = `SH-${String(nextIdx).padStart(2, '0')}-${selectedPart.part.gauge}`;
       const withoutPart = nesting.sheets
         .map((sh) =>
-          sh.sheetId === activeSheet.sheetId
-            ? { ...sh, parts: sh.parts.filter((p) => p.instanceId !== selectedPart.instanceId) }
+          sh.sheetId === fromSheetId
+            ? { ...sh, parts: sh.parts.filter((p) => p.instanceId !== instanceId) }
             : sh
         )
         .filter((sh) => sh.parts.length > 0 || sh.oversizedParts.length > 0);
 
       const newSheet: NestedSheet = {
         sheetIndex: withoutPart.length + 1,
-        sheetId: newSheetId,
-        gauge: selectedPart.part.gauge,
-        sheetWidthMm: activeSheet.sheetWidthMm,
-        sheetLengthMm: activeSheet.sheetLengthMm,
-        parts: [movingInst],
-        usedAreaMm2: movingInst.part.grossAreaMm2,
-        grossSheetAreaMm2: activeSheet.grossSheetAreaMm2,
+        sheetId: `SH-${String(withoutPart.length + 1).padStart(2, '0')}-${inst.part.gauge}`,
+        gauge: inst.part.gauge,
+        sheetWidthMm: srcSheet.sheetWidthMm,
+        sheetLengthMm: srcSheet.sheetLengthMm,
+        parts: [],
+        usedAreaMm2: 0,
+        grossSheetAreaMm2: srcSheet.grossSheetAreaMm2,
         utilizationPct: 0,
         scrapPct: 100,
-        totalWeightKg: movingInst.part.weightKg,
+        totalWeightKg: 0,
         oversizedParts: [],
       };
+      const spot = findFirstValidSpotOnSheet(
+        newSheet,
+        inst.part,
+        inst.instanceId,
+        inst.rotationDeg,
+        margin,
+        kerf,
+        { allowFallbackRotations: true }
+      );
+      if (!spot) {
+        setActionNotice({
+          type: 'warn',
+          text: `Cannot place #${inst.part.sourceItemNo} on a new sheet: exceeds usable sheet bed.`,
+        });
+        return;
+      }
+      newSheet.parts = [
+        transformPlacedInstance(
+          inst.part,
+          inst.instanceId,
+          spot.x,
+          spot.y,
+          spot.rotationDeg
+        ),
+      ];
       const updated = [...withoutPart, newSheet];
-      onCommitManualSheets(updated);
-      setSelectedSheetId(`SH-${String(updated.length).padStart(2, '0')}-${selectedPart.part.gauge}`);
+      onCommitManualSheets(updated, currentRemovedIds);
+      setSelectedSheetId(newSheet.sheetId);
+      setSelectedInstanceId(inst.instanceId);
+      setActionNotice({
+        type: 'info',
+        text: `Moved #${inst.part.sourceItemNo} ${inst.part.partName} to new sheet.`,
+      });
       return;
     }
 
+    const targetSheet = nesting.sheets.find((sh) => sh.sheetId === targetValue);
+    if (!targetSheet) return;
+
+    const spot = findFirstValidSpotOnSheet(
+      targetSheet,
+      inst.part,
+      inst.instanceId,
+      inst.rotationDeg,
+      margin,
+      kerf,
+      { allowFallbackRotations: true }
+    );
+    if (!spot) {
+      setActionNotice({
+        type: 'warn',
+        text: `Cannot move to ${targetSheet.sheetId}: no collision-free space with ${kerf} mm gap. Try "+ New Sheet".`,
+      });
+      return;
+    }
+
+    const placedOnTarget = transformPlacedInstance(
+      inst.part,
+      inst.instanceId,
+      spot.x,
+      spot.y,
+      spot.rotationDeg
+    );
+
     const updated = nesting.sheets
       .map((sh) => {
-        if (sh.sheetId === activeSheet.sheetId) {
+        if (sh.sheetId === fromSheetId) {
           return {
             ...sh,
-            parts: sh.parts.filter((p) => p.instanceId !== selectedPart.instanceId),
+            parts: sh.parts.filter((p) => p.instanceId !== instanceId),
           };
         }
         if (sh.sheetId === targetValue) {
-          // Try placing cleanly right after lowest existing part if space exists, else margin
-          const maxY = sh.parts.reduce((m, p) => Math.max(m, p.y + p.placedHeight), settings.sheetMarginMm);
-          const candidateY =
-            maxY + settings.partKerfMm + movingInst.placedHeight <=
-            sh.sheetWidthMm - settings.sheetMarginMm
-              ? maxY + settings.partKerfMm
-              : settings.sheetMarginMm;
-          const placedOnTarget = transformPlacedInstance(
-            movingInst.part,
-            movingInst.instanceId,
-            settings.sheetMarginMm,
-            candidateY,
-            movingInst.rotationDeg
-          );
           return {
             ...sh,
             parts: [...sh.parts, placedOnTarget],
@@ -387,8 +972,13 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
       })
       .filter((sh) => sh.parts.length > 0 || sh.oversizedParts.length > 0);
 
-    onCommitManualSheets(updated);
+    onCommitManualSheets(updated, currentRemovedIds);
     setSelectedSheetId(targetValue);
+    setSelectedInstanceId(inst.instanceId);
+    setActionNotice({
+      type: 'info',
+      text: `Moved #${inst.part.sourceItemNo} ${inst.part.partName} → ${targetSheet.sheetId} (X:${Math.round(spot.x)}, Y:${Math.round(spot.y)}).`,
+    });
   };
 
   // Keyboard shortcuts when editing nested part on Single Sheet view
@@ -410,18 +1000,41 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         handleRotateSelected(e.shiftKey ? -90 : 90);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      } else if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown'
+      ) {
         e.preventDefault();
         const step = e.shiftKey ? 1 : 10;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        const moved = resolveNonOverlappingMove(
+          activeSheet,
+          selectedPart,
+          selectedPart.x,
+          selectedPart.y,
+          selectedPart.x + dx,
+          selectedPart.y + dy
+        );
+        if (moved.x === selectedPart.x && moved.y === selectedPart.y && moved.blocked) {
+          setActionNotice({
+            type: 'warn',
+            text: `Nudge blocked: parts cannot overlap or breach ${settings.partKerfMm} mm gap.`,
+          });
+          return;
+        }
         commitUpdatedInstance(
           activeSheet.sheetId,
           selectedPart.instanceId,
-          selectedPart.x + dx,
-          selectedPart.y + dy,
+          moved.x,
+          moved.y,
           selectedPart.rotationDeg
         );
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleRemovePartInstance(activeSheet.sheetId, selectedPart.instanceId);
       } else if (e.key === 'Escape') {
         setSelectedInstanceId(null);
       }
@@ -498,34 +1111,37 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                     while (deltaRad > Math.PI) deltaRad -= Math.PI * 2;
                     while (deltaRad < -Math.PI) deltaRad += Math.PI * 2;
                     const deltaMouseDeg = (deltaRad * 180) / Math.PI;
-                    // Moving clockwise in Y-down screen space decreases CCW CAD angle so part visually tracks pointer 1:1
                     const rawDeg = dragPart.startRotDeg - deltaMouseDeg;
                     const snappedDeg = e.shiftKey
                       ? Math.round(rawDeg / 15) * 15
                       : Math.round(rawDeg * 2) / 2;
-                    const nextRotDeg = Number((((snappedDeg % 360) + 360) % 360).toFixed(1));
-                    const rotatedPreview = transformPlacedInstance(
-                      orig.part,
-                      orig.instanceId,
-                      orig.x,
-                      orig.y,
-                      nextRotDeg
+
+                    const res = resolveNonOverlappingRotation(
+                      activeSheet,
+                      orig,
+                      dragPart.centerMm,
+                      snappedDeg
                     );
-                    const nextX = Number(
-                      (dragPart.centerMm.x - rotatedPreview.placedWidth / 2).toFixed(1)
-                    );
-                    const nextY = Number(
-                      (dragPart.centerMm.y - rotatedPreview.placedHeight / 2).toFixed(1)
-                    );
+                    if (!res.valid) {
+                      setActionNotice({
+                        type: 'warn',
+                        text:
+                          res.reason === 'bounds'
+                            ? `Rotation blocked: exceeds usable sheet margin.`
+                            : `Rotation blocked: cannot overlap adjacent part (${settings.partKerfMm} mm gap).`,
+                      });
+                      return;
+                    }
+                    setActionNotice(null);
                     const moved =
-                      dragPart.moved || Math.abs(nextRotDeg - dragPart.startRotDeg) >= 0.5;
+                      dragPart.moved || Math.abs(res.rotDeg - dragPart.startRotDeg) >= 0.5;
                     setDragPart((prev) =>
                       prev
                         ? {
                             ...prev,
-                            currentX: nextX,
-                            currentY: nextY,
-                            currentRotDeg: nextRotDeg,
+                            currentX: res.x,
+                            currentY: res.y,
+                            currentRotDeg: res.rotDeg,
                             moved,
                           }
                         : null
@@ -538,15 +1154,32 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                   const snapped = e.shiftKey
                     ? { x: Number(rawX.toFixed(1)), y: Number(rawY.toFixed(1)) }
                     : snapDragCoordinates(rawX, rawY, orig, activeSheet);
+
+                  const resolved = resolveNonOverlappingMove(
+                    activeSheet,
+                    orig,
+                    dragPart.currentX,
+                    dragPart.currentY,
+                    snapped.x,
+                    snapped.y
+                  );
+                  if (resolved.blocked) {
+                    setActionNotice({
+                      type: 'warn',
+                      text: `Blocked: parts cannot overlap or go closer than ${settings.partKerfMm} mm gap.`,
+                    });
+                  } else {
+                    setActionNotice(null);
+                  }
                   const moved =
                     dragPart.moved ||
-                    Math.hypot(snapped.x - dragPart.startPartX, snapped.y - dragPart.startPartY) > 1;
+                    Math.hypot(resolved.x - dragPart.startPartX, resolved.y - dragPart.startPartY) > 0.5;
                   setDragPart((prev) =>
                     prev
                       ? {
                           ...prev,
-                          currentX: snapped.x,
-                          currentY: snapped.y,
+                          currentX: resolved.x,
+                          currentY: resolved.y,
                           moved,
                         }
                       : null
@@ -932,396 +1565,49 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Nesting Configuration Panel */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {simpleMode ? 'Sheet Stock & Optimized Nesting Summary' : '2D Sheet Nesting Parameters'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {simpleMode
-                ? 'Multi-strategy nesting maximizes sheet efficiency automatically. Select stock sheet size or drag parts to fine-tune.'
-                : 'Configure sheet stock, cutting kerf, edge margin, rotation constraints, or drag-and-drop parts directly on sheets.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={simpleMode && onGoToQuote ? onGoToQuote : onGoToExport}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            {simpleMode ? 'Build Quotation' : 'Export DXF & G-Code'}
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {simpleMode ? (
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Stock Sheet:
-              </span>
-              <select
-                aria-label="Standard sheet size preset"
-                value={
-                  matchedPreset
-                    ? `${matchedPreset.widthMm}x${matchedPreset.lengthMm}`
-                    : 'custom'
-                }
-                onChange={(e) => handlePresetChange(e.target.value)}
-                className="min-w-52 px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-              >
-                {settings.sheetPresets.map((p) => (
-                  <option key={p.id} value={`${p.widthMm}x${p.lengthMm}`}>
-                    {p.label}
-                  </option>
-                ))}
-                <option value="custom">
-                  Custom ({settings.sheetWidthMm} × {settings.sheetLengthMm} mm)
-                </option>
-              </select>
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.groupByGauge}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, groupByGauge: e.target.checked })
-                }
-                className="accent-blue-600 w-3.5 h-3.5 rounded"
-              />
-              <span>Separate sheets by Gauge</span>
-            </label>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 pt-1">
-            {/* 1. Standard Sheet Sizes + Custom W x H */}
-            <div className="space-y-1.5 xl:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Sheet Stock Size (W × L mm)
-              </label>
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                <select
-                  aria-label="Standard sheet size preset"
-                  value={
-                    matchedPreset
-                      ? `${matchedPreset.widthMm}x${matchedPreset.lengthMm}`
-                      : 'custom'
-                  }
-                  onChange={(e) => handlePresetChange(e.target.value)}
-                  className="flex-1 min-w-44 px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                >
-                  {settings.sheetPresets.map((p) => (
-                    <option key={p.id} value={`${p.widthMm}x${p.lengthMm}`}>
-                      {p.label}
-                    </option>
-                  ))}
-                  <option value="custom">Custom Dimensions (W × L)</option>
-                </select>
-
-                <div className="flex items-center gap-1">
-                  <input
-                    type="number"
-                    min={500}
-                    max={3000}
-                    step={10}
-                    aria-label="Custom sheet width mm"
-                    value={settings.sheetWidthMm}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        sheetWidthMm: Math.max(500, Number(e.target.value) || 1220),
-                      })
-                    }
-                    className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                  <span className="text-xs text-slate-400">×</span>
-                  <input
-                    type="number"
-                    min={800}
-                    max={6000}
-                    step={10}
-                    aria-label="Custom sheet length mm"
-                    value={settings.sheetLengthMm}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        sheetLengthMm: Math.max(800, Number(e.target.value) || 2440),
-                      })
-                    }
-                    className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Kerf / Cutting Gap */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Kerf / Cutting Gap (mm)
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={0}
-                  max={25}
-                  step={0.5}
-                  aria-label="Kerf cutting gap in mm"
-                  value={settings.partKerfMm}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      partKerfMm: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                  className="w-20 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-                <div className="flex items-center gap-1">
-                  {KERF_PRESETS.map((kp) => (
-                    <button
-                      key={kp.kerfMm}
-                      type="button"
-                      title={kp.label}
-                      onClick={() =>
-                        onUpdateSettings({ ...settings, partKerfMm: kp.kerfMm })
-                      }
-                      className={`px-2 py-1.5 text-[11px] font-mono tabular-nums rounded border transition-colors ${
-                        settings.partKerfMm === kp.kerfMm
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
-                      }`}
-                    >
-                      {kp.kerfMm}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Sheet Edge Margin */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Sheet Edge Margin (mm)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step={1}
-                aria-label="Sheet edge margin in mm"
-                value={settings.sheetMarginMm}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    ...settings,
-                    sheetMarginMm: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
-                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            {/* 4. Allowed Rotation & Group by Gauge */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Allowed Rotation & Grouping
-              </label>
-              <div className="flex flex-col gap-2">
-                <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
-                  {(
-                    [
-                      { id: '0_180', label: '0° / 180°' },
-                      { id: '0_90_180_270', label: '0/90/180/270°' },
-                    ] as { id: RotationMode; label: string }[]
-                  ).map((rm) => (
-                    <button
-                      key={rm.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({ ...settings, rotationMode: rm.id })
-                      }
-                      className={`px-2 py-1 text-[11px] font-mono rounded transition-colors whitespace-nowrap ${
-                        settings.rotationMode === rm.id
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      {rm.label}
-                    </button>
-                  ))}
-                </div>
-
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.groupByGauge}
-                    onChange={(e) =>
-                      onUpdateSettings({ ...settings, groupByGauge: e.target.checked })
-                    }
-                    className="accent-blue-600 w-3.5 h-3.5 rounded"
-                  />
-                  <span>Group sheets by Gauge</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* KPI Metrics Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
-        <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Sheets Required</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {nesting.totalSheets}
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-            {isManualActive
-              ? 'Manual Interactive Layout'
-              : settings.groupByGauge
-                ? 'Separated by gauge'
-                : 'Mixed-gauge packing'}
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Overall Utilization</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
-            {nesting.overallUtilizationPct.toFixed(1)}%
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-            Scrap {nesting.scrapPct.toFixed(1)}% · {nesting.totalPartsPlaced} parts
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Used / Gross Sheet Area</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {nesting.totalUsedAreaSqM.toFixed(2)} m²
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-            of {nesting.totalSheetAreaSqM.toFixed(2)} m² gross stock
-          </div>
-        </div>
-
-        <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Net Weight & Required Corners</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {nesting.totalPartsWeightKg.toFixed(1)} kg
-          </div>
-          <div className="text-xs text-blue-700 dark:text-blue-400 mt-0.5 font-mono tabular-nums font-medium">
-            {cornerSummary.totalCorners} corners · Gross {nesting.totalGrossSheetWeightKg.toFixed(1)} kg
-          </div>
-        </div>
-      </div>
-
-      {/* Real-Time Best-Fit Decreasing Scrap Reduction Indicator */}
-      {nesting.totalSheets > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="w-8 h-8 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0">
-              <TrendingDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  Real-Time Scrap Reduction
-                </span>
-                <span aria-hidden="true" className="text-slate-400">·</span>
-                <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400 font-medium">
-                  {nesting.winningAlgorithm}
-                </span>
-              </div>
-              <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 mt-0.5">
-                Baseline shelf: {nesting.baselineSheets} sheets ({nesting.baselineScrapPct.toFixed(1)}% scrap) → Current: {nesting.totalSheets} sheets ({nesting.scrapPct.toFixed(1)}% scrap)
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-5 lg:gap-6">
-            <div className="min-w-44 flex-1 sm:flex-none">
-              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mb-1">
-                <span>Yield vs Baseline</span>
-                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                  {nesting.scrapReductionPctPts > 0
-                    ? `-${nesting.scrapReductionPctPts.toFixed(1)}% scrap`
-                    : 'Minimum sheets reached'}
-                </span>
-              </div>
-              <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
-                <div
-                  className="h-full bg-blue-600 dark:bg-blue-500 transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, nesting.baselineUtilizationPct)}%`,
+    <div className="space-y-4">
+      {/* 1. TOP VIEWPORT: Interactive Nesting Sheet Viewer (Default: All Sheets) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md">
+              {(
+                [
+                  'ALL',
+                  ...Array.from(
+                    new Set([
+                      ...settings.gaugeProfiles.map((gp) => gp.id),
+                      ...nesting.sheets.map((s) => s.gauge).filter((g) => g !== 'MIXED'),
+                    ])
+                  ),
+                ] as string[]
+              ).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => {
+                    setGaugeFilter(g);
+                    setSelectedSheetId(null);
+                    setSelectedInstanceId(null);
                   }}
-                  title={`Baseline Shelf Utilization: ${nesting.baselineUtilizationPct.toFixed(1)}%`}
-                />
-                {nesting.scrapReductionPctPts > 0 && (
-                  <div
-                    className="h-full bg-emerald-500 dark:bg-emerald-400 transition-all duration-300"
-                    style={{
-                      width: `${Math.min(
-                        100 - nesting.baselineUtilizationPct,
-                        nesting.scrapReductionPctPts
-                      )}%`,
-                    }}
-                    title={`Yield Gain / Scrap Reduction: +${nesting.scrapReductionPctPts.toFixed(1)}%`}
-                  />
-                )}
-              </div>
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                    gaugeFilter === g
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {g === 'ALL' ? 'All Gauges' : g}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-4 text-xs font-mono tabular-nums border-l border-slate-200 dark:border-slate-800 pl-4">
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Sheets Saved</div>
-                <div className="font-bold text-emerald-700 dark:text-emerald-400">
-                  {nesting.sheetsSaved} {nesting.sheetsSaved === 1 ? 'sheet' : 'sheets'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Scrap Eliminated</div>
-                <div className="font-bold text-slate-900 dark:text-slate-100">
-                  {nesting.scrapAreaSavedSqM.toFixed(2)} m² · {nesting.materialWeightSavedKg.toFixed(1)} kg
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Interactive Nesting Sheet Viewer */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-md">
-            {(
-              [
-                'ALL',
-                ...Array.from(
-                  new Set([
-                    ...settings.gaugeProfiles.map((gp) => gp.id),
-                    ...nesting.sheets.map((s) => s.gauge).filter((g) => g !== 'MIXED'),
-                  ])
-                ),
-              ] as string[]
-            ).map((g) => (
-              <button
-                key={g}
-                type="button"
-                onClick={() => {
-                  setGaugeFilter(g);
-                  setSelectedSheetId(null);
-                  setSelectedInstanceId(null);
-                }}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
-                  gaugeFilter === g
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {g === 'ALL' ? 'All Gauges' : g}
-              </button>
-            ))}
+            <span className="hidden lg:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {nesting.totalSheets} sheet{nesting.totalSheets === 1 ? '' : 's'} ·{' '}
+              <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                {nesting.overallUtilizationPct.toFixed(1)}% Util
+              </span>{' '}
+              · {nesting.scrapPct.toFixed(1)}% Scrap
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1331,6 +1617,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 onClick={() => {
                   onResetAutoNest();
                   setSelectedInstanceId(null);
+                  setActionNotice(null);
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors whitespace-nowrap"
               >
@@ -1339,24 +1626,12 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
               </button>
             )}
 
-            {/* Single vs All Sheets Grid Toggle */}
+            {/* All Sheets vs Single Sheet Toggle (All Sheets first) */}
             <div className="flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md">
               <button
                 type="button"
-                onClick={() => setViewMode('single')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                  viewMode === 'single'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <Square className="w-3.5 h-3.5" />
-                Single Sheet
-              </button>
-              <button
-                type="button"
                 onClick={() => setViewMode('grid')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                   viewMode === 'grid'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -1364,6 +1639,18 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 All Sheets ({visibleSheets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('single')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  viewMode === 'single'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Square className="w-3.5 h-3.5" />
+                Single Sheet
               </button>
             </div>
 
@@ -1401,12 +1688,84 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 </button>
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={simpleMode && onGoToQuote ? onGoToQuote : onGoToExport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              {simpleMode ? 'Build Quotation' : 'Export DXF & G-Code'}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
+        {/* Removed Parts Queue Bar when in All Sheets grid view */}
+        {viewMode === 'grid' && removedParts.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-200 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/35 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                Removed Parts ({removedParts.length}):
+              </span>
+              <span className="text-slate-600 dark:text-slate-300">
+                Open any target sheet below, then click a removed part to place it onto that sheet.
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {removedParts.slice(0, 5).map((rp) => (
+                  <span
+                    key={rp.instanceId}
+                    className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-amber-300/70 dark:border-amber-800 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                  >
+                    #{rp.part.sourceItemNo} {rp.part.partName.split('(')[0].trim()}
+                  </span>
+                ))}
+                {removedParts.length > 5 && (
+                  <span className="text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                    +{removedParts.length - 5} more
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRestoreAllRemovedParts}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+            >
+              <Undo2 className="w-3 h-3" />
+              Auto-Place All
+            </button>
+          </div>
+        )}
+
         {visibleSheets.length === 0 ? (
-          <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-            No nested sheets available for the selected gauge filter.
+          <div className="py-12 px-6 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+              {removedParts.length > 0
+                ? 'All parts have been removed from the active nesting sheets.'
+                : 'No nested sheets available for the selected gauge filter.'}
+            </p>
+            {removedParts.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRestoreAllRemovedParts}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Restore All Removed ({removedParts.length})
+                </button>
+                {onResetAutoNest && (
+                  <button
+                    type="button"
+                    onClick={onResetAutoNest}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Auto-Nest
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : viewMode === 'grid' ? (
           <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-950">
@@ -1417,14 +1776,15 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                   setSelectedSheetId(sh.sheetId);
                   setSelectedInstanceId(null);
                   setViewMode('single');
+                  setActionNotice(null);
                   setZoom(1);
                   setPan({ x: 0, y: 0 });
                 }}
-                className="cursor-pointer rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-950 hover:border-blue-500 transition-colors"
+                className="cursor-pointer rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-950 hover:border-blue-500 transition-colors group"
               >
                 {renderSheetSvg(sh, false)}
                 <div className="flex items-center justify-between px-3 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs font-mono tabular-nums">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
                     {sh.sheetId}
                   </span>
                   <span className="text-slate-500 dark:text-slate-400">
@@ -1440,9 +1800,17 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
         ) : (
           <>
             {/* Sheet Selector Strip + Placement Conflict Status */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-              <div className="flex items-center gap-2 overflow-x-auto">
-                <Layers className="w-4 h-4 text-slate-400 shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  <LayoutGrid className="w-3 h-3" />
+                  All Sheets
+                </button>
+                <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0 ml-1" />
                 {visibleSheets.map((sh) => {
                   const isSelected = activeSheet?.sheetId === sh.sheetId;
                   return (
@@ -1452,41 +1820,75 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       onClick={() => {
                         setSelectedSheetId(sh.sheetId);
                         setSelectedInstanceId(null);
+                        setActionNotice(null);
                         setZoom(1);
                         setPan({ x: 0, y: 0 });
                       }}
-                      className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                      className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded-md border whitespace-nowrap shrink-0 transition-colors ${
                         isSelected
                           ? 'bg-blue-600 text-white border-blue-600'
                           : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400'
                       }`}
                     >
-                      {sh.sheetId} · {sh.parts.length} parts · {sh.utilizationPct}%
+                      {sh.sheetId} · {sh.parts.length}p · {sh.utilizationPct}%
                     </button>
                   );
                 })}
               </div>
 
               {activeSheet && (
-                <div className="text-xs font-mono">
+                <div className="text-xs font-mono flex items-center gap-2">
                   {activeConflictCount > 0 ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 font-semibold">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      {activeConflictCount} conflict(s): overlap or outside {settings.sheetMarginMm}mm margin
-                    </span>
+                    <>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 font-semibold">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        {activeConflictCount} gap/margin violation(s)
+                      </span>
+                      {isManualActive && onResetAutoNest && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onResetAutoNest();
+                            setActionNotice(null);
+                          }}
+                          className="px-2 py-1 rounded border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100"
+                        >
+                          Re-Nest Cleanly
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      All placements valid ({settings.partKerfMm}mm kerf clear)
+                      No overlap · {settings.partKerfMm}mm gap
                     </span>
                   )}
                 </div>
               )}
             </div>
 
+            {actionNotice && (
+              <div
+                className={`flex items-center justify-between gap-3 px-4 py-2 border-b text-xs ${
+                  actionNotice.type === 'warn'
+                    ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-200'
+                    : 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900 text-blue-900 dark:text-blue-200'
+                }`}
+              >
+                <span className="font-medium">{actionNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionNotice(null)}
+                  className="text-[11px] opacity-75 hover:opacity-100 shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {/* Selected Part Interactive Controls Bar */}
             {activeSheet && selectedPart && onCommitManualSheets && (
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-blue-50/70 dark:bg-blue-950/30 border-b border-blue-200 dark:border-blue-900 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 bg-blue-50/70 dark:bg-blue-950/30 border-b border-blue-200 dark:border-blue-900 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <Move className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                   <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -1526,12 +1928,14 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       180°
                     </button>
                     <div className="inline-flex items-center border-l border-slate-200 dark:border-slate-700 px-1.5 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums">
-                      <input
-                        type="number"
-                        step={0.5}
+                      <NumericInput
+                        min={0}
+                        max={359.9}
+                        step={1}
+                        allowDecimal
                         aria-label="Selected part rotation degrees"
                         value={selectedPart.rotationDeg}
-                        onChange={(e) => applyAngleAroundCenter(Number(e.target.value) || 0)}
+                        onValueChange={(val) => applyAngleAroundCenter(val)}
                         className="w-12 py-1 text-right bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
                       />
                       <span className="text-slate-400 pl-0.5">°</span>
@@ -1541,15 +1945,16 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                   {/* Direct X / Y coordinate inputs */}
                   <div className="flex items-center gap-1.5 font-mono tabular-nums">
                     <label className="text-slate-500 dark:text-slate-400">X:</label>
-                    <input
-                      type="number"
-                      step={5}
+                    <NumericInput
+                      min={0}
+                      max={5000}
+                      step={1}
                       value={Math.round(selectedPart.x)}
-                      onChange={(e) =>
+                      onValueChange={(val) =>
                         commitUpdatedInstance(
                           activeSheet.sheetId,
                           selectedPart.instanceId,
-                          Number(e.target.value) || 0,
+                          val,
                           selectedPart.y,
                           selectedPart.rotationDeg
                         )
@@ -1558,16 +1963,17 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       className="w-16 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     />
                     <label className="text-slate-500 dark:text-slate-400">Y:</label>
-                    <input
-                      type="number"
-                      step={5}
+                    <NumericInput
+                      min={0}
+                      max={5000}
+                      step={1}
                       value={Math.round(selectedPart.y)}
-                      onChange={(e) =>
+                      onValueChange={(val) =>
                         commitUpdatedInstance(
                           activeSheet.sheetId,
                           selectedPart.instanceId,
                           selectedPart.x,
-                          Number(e.target.value) || 0,
+                          val,
                           selectedPart.rotationDeg
                         )
                       }
@@ -1580,7 +1986,13 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                   <select
                     aria-label="Move part to sheet"
                     value={activeSheet.sheetId}
-                    onChange={(e) => handleMoveSelectedToSheet(e.target.value)}
+                    onChange={(e) =>
+                      handleMovePartToSheet(
+                        activeSheet.sheetId,
+                        selectedPart.instanceId,
+                        e.target.value
+                      )
+                    }
                     className="px-2 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     {nesting.sheets.map((sh) => (
@@ -1590,6 +2002,21 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                     ))}
                     <option value="__NEW__">+ Move to New Sheet</option>
                   </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRemovePartInstance(
+                        activeSheet.sheetId,
+                        selectedPart.instanceId
+                      )
+                    }
+                    title="Remove this part from sheet (Delete)"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-300 dark:border-red-800/80 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Remove
+                  </button>
 
                   <button
                     type="button"
@@ -1643,43 +2070,31 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3 h-0.5 bg-red-500 inline-block" />
-                        Overlap / Margin Error
+                        Margin / Gap Limit
                       </span>
                     </div>
                     <span className="text-slate-400">
-                      Drag part to move (Shift = free) · Drag yellow knob to freely rotate (Shift = 15°) · R = 90° · Arrows = nudge
+                      Drag to move · Yellow knob to rotate · Del to remove · {settings.partKerfMm}mm gap enforced
                     </span>
                   </div>
                 </div>
 
-                {/* Right Part Placement List */}
+                {/* Right Part Placement & Click-to-Place Removed Parts Sidebar */}
                 <div className="xl:col-span-3 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-4">
                   <div className="space-y-3">
-                    <div>
+                    <div className="flex items-baseline justify-between">
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {previewActiveSheet.sheetId} Summary
+                        {previewActiveSheet.sheetId}
                       </div>
-                      <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1 space-y-0.5">
-                        <div>
-                          Gauge:{' '}
-                          {previewActiveSheet.gauge === 'MIXED'
-                            ? 'Mixed Gauges'
-                            : getGaugeSpec(previewActiveSheet.gauge, settings).label}
-                        </div>
-                        <div>
-                          Utilization: {previewActiveSheet.utilizationPct}% · Scrap:{' '}
-                          {previewActiveSheet.scrapPct}%
-                        </div>
-                        <div>Parts Weight: {previewActiveSheet.totalWeightKg} kg</div>
+                      <div className="text-xs font-mono tabular-nums text-blue-600 dark:text-blue-400 font-semibold">
+                        {previewActiveSheet.utilizationPct}% Util · {previewActiveSheet.totalWeightKg} kg
                       </div>
                     </div>
 
-                    <hr className="border-slate-200 dark:border-slate-800" />
-
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                       Placed Parts ({previewActiveSheet.parts.length})
                     </div>
-                    <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+                    <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
                       {previewActiveSheet.parts.map((inst) => {
                         const isSelected = selectedInstanceId === inst.instanceId;
                         const conflict = activeConflicts[inst.instanceId];
@@ -1687,13 +2102,12 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                           conflict && (conflict.outOfBounds || conflict.overlappingIds.length > 0)
                         );
                         return (
-                          <button
+                          <div
                             key={inst.instanceId}
-                            type="button"
                             onMouseEnter={() => setHoveredPart(inst)}
                             onMouseLeave={() => setHoveredPart(null)}
                             onClick={() => setSelectedInstanceId(inst.instanceId)}
-                            className={`w-full text-left px-2.5 py-1.5 rounded border text-xs transition-colors ${
+                            className={`cursor-pointer px-2.5 py-1.5 rounded border text-xs transition-colors space-y-1 ${
                               hasConflict
                                 ? 'border-red-400 bg-red-50/70 dark:bg-red-950/30'
                                 : isSelected
@@ -1703,40 +2117,141 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                                     : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                             }`}
                           >
-                            <div className="flex items-center justify-between font-medium text-slate-900 dark:text-slate-100">
+                            <div className="flex items-center justify-between gap-1 font-medium text-slate-900 dark:text-slate-100">
                               <span className="truncate">
                                 #{inst.part.sourceItemNo} {inst.part.partName}
                               </span>
-                              <span className="font-mono text-[10px] ml-1 shrink-0 text-amber-600 dark:text-amber-400">
+                              <span className="font-mono text-[10px] shrink-0 text-amber-600 dark:text-amber-400">
                                 {inst.rotationDeg !== 0 ? `${inst.rotationDeg}°` : ''}
                               </span>
                             </div>
-                            <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-                              X:{Math.round(inst.x)} Y:{Math.round(inst.y)} ·{' '}
-                              {Math.round(inst.placedWidth)}×{Math.round(inst.placedHeight)} mm
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                                X:{Math.round(inst.x)} Y:{Math.round(inst.y)} ·{' '}
+                                {Math.round(inst.placedWidth)}×{Math.round(inst.placedHeight)}
+                              </span>
+                              {onCommitManualSheets && (
+                                <div
+                                  className="flex items-center gap-1 shrink-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <select
+                                    aria-label={`Move ${inst.part.partName} to sheet`}
+                                    value={previewActiveSheet.sheetId}
+                                    onChange={(e) =>
+                                      handleMovePartToSheet(
+                                        previewActiveSheet.sheetId,
+                                        inst.instanceId,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="max-w-22 px-1 py-0.5 text-[10px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200"
+                                  >
+                                    {nesting.sheets.map((sh) => (
+                                      <option key={sh.sheetId} value={sh.sheetId}>
+                                        {sh.sheetId.split('-').slice(0, 2).join('-')}
+                                      </option>
+                                    ))}
+                                    <option value="__NEW__">+ New</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    title="Remove part from sheet"
+                                    aria-label={`Remove ${inst.part.partName} from sheet`}
+                                    onClick={() =>
+                                      handleRemovePartInstance(
+                                        previewActiveSheet.sheetId,
+                                        inst.instanceId
+                                      )
+                                    }
+                                    className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                          </button>
+                          </div>
                         );
                       })}
                     </div>
+
+                    {removedParts.length > 0 && (
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                              Removed Parts ({removedParts.length})
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Click a part to place onto {previewActiveSheet.sheetId}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleRestoreAllRemovedParts}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            Place All
+                          </button>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                          {removedParts.map((rp) => (
+                            <div
+                              key={rp.instanceId}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => handleRestoreRemovedPart(rp.instanceId, false)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleRestoreRemovedPart(rp.instanceId, false);
+                                }
+                              }}
+                              title={`Click to place #${rp.part.sourceItemNo} ${rp.part.partName} onto ${previewActiveSheet.sheetId}`}
+                              className="cursor-pointer flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/25 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-blue-950/35 text-[11px] transition-colors group"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300 truncate">
+                                  + Place #{rp.part.sourceItemNo} {rp.part.partName}
+                                </div>
+                                <div className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
+                                  {Math.round(rp.part.bboxWidth)}×{Math.round(rp.part.bboxHeight)} mm · {rp.part.gauge}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                title="Place onto a brand-new sheet instead"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRestoreRemovedPart(rp.instanceId, true);
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-mono text-[10px] shrink-0"
+                              >
+                                +New
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {(selectedPart || hoveredPart) && (
-                    <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                    <div className="p-2.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-0.5">
                       {(() => {
                         const target = hoveredPart ?? selectedPart!;
                         return (
                           <>
-                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                               #{target.part.sourceItemNo} · {target.part.tagSystem} ({target.part.gauge})
                             </div>
-                            <div className="text-slate-600 dark:text-slate-400">
+                            <div className="text-slate-600 dark:text-slate-400 truncate">
                               {target.part.partName}
                             </div>
                             <div className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              Rot: {target.rotationDeg}° · Cut:{' '}
-                              {Math.round(target.part.cutLengthMm)} mm · Wt:{' '}
-                              {target.part.weightKg.toFixed(2)} kg
+                              Rot: {target.rotationDeg}° · Cut: {Math.round(target.part.cutLengthMm)} mm · Wt: {target.part.weightKg.toFixed(2)} kg
                             </div>
                           </>
                         );
@@ -1747,6 +2262,400 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
               </div>
             )}
           </>
+        )}
+      </div>
+
+      {/* 2. COMPACT NESTING PARAMETERS STRIP (All Settings Preserved, Cleanly Organized) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {simpleMode ? 'Sheet Stock & Clearance Settings' : '2D Sheet Nesting Parameters'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {simpleMode
+                ? 'Select stock sheet size, cutting gap between parts, and gauge grouping.'
+                : 'Stock sheet dimensions, gap between parts, edge trim margin, and rotation/gauge rules.'}
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.groupByGauge}
+              onChange={(e) =>
+                onUpdateSettings({ ...settings, groupByGauge: e.target.checked })
+              }
+              className="accent-blue-600 w-3.5 h-3.5 rounded"
+            />
+            <span>Group sheets by Gauge</span>
+          </label>
+        </div>
+
+        {simpleMode ? (
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Stock Sheet:
+              </span>
+              <select
+                aria-label="Standard sheet size preset"
+                value={
+                  matchedPreset
+                    ? `${matchedPreset.widthMm}x${matchedPreset.lengthMm}`
+                    : 'custom'
+                }
+                onChange={(e) => handlePresetChange(e.target.value)}
+                className="min-w-48 px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                {settings.sheetPresets.map((p) => (
+                  <option key={p.id} value={`${p.widthMm}x${p.lengthMm}`}>
+                    {p.label}
+                  </option>
+                ))}
+                <option value="custom">
+                  Custom ({settings.sheetWidthMm} × {settings.sheetLengthMm} mm)
+                </option>
+              </select>
+              <div className="inline-flex items-center gap-1">
+                <NumericInput
+                  min={300}
+                  max={5000}
+                  step={1}
+                  aria-label="Sheet width mm"
+                  value={settings.sheetWidthMm}
+                  onValueChange={(val) =>
+                    onUpdateSettings({ ...settings, sheetWidthMm: val })
+                  }
+                  className="w-18 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+                <span className="text-xs text-slate-400">×</span>
+                <NumericInput
+                  min={300}
+                  max={5000}
+                  step={1}
+                  aria-label="Sheet length mm"
+                  value={settings.sheetLengthMm}
+                  onValueChange={(val) =>
+                    onUpdateSettings({ ...settings, sheetLengthMm: val })
+                  }
+                  className="w-18 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Gap Between Parts (mm):
+              </span>
+              <NumericInput
+                min={0}
+                max={200}
+                step={0.5}
+                allowDecimal
+                aria-label="Gap between nested parts in mm"
+                value={settings.partKerfMm}
+                onValueChange={(val) =>
+                  onUpdateSettings({ ...settings, partKerfMm: val })
+                }
+                className="w-18 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+              <div className="flex items-center gap-1">
+                {KERF_PRESETS.map((kp) => (
+                  <button
+                    key={kp.kerfMm}
+                    type="button"
+                    title={kp.label}
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, partKerfMm: kp.kerfMm })
+                    }
+                    className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded border transition-colors ${
+                      settings.partKerfMm === kp.kerfMm
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                    }`}
+                  >
+                    {kp.kerfMm}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 pt-1">
+            {/* 1. Standard Sheet Sizes + Custom W x H */}
+            <div className="space-y-1.5 xl:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Sheet Stock Size (W × L mm)
+              </label>
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <select
+                  aria-label="Standard sheet size preset"
+                  value={
+                    matchedPreset
+                      ? `${matchedPreset.widthMm}x${matchedPreset.lengthMm}`
+                      : 'custom'
+                  }
+                  onChange={(e) => handlePresetChange(e.target.value)}
+                  className="flex-1 min-w-44 px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  {settings.sheetPresets.map((p) => (
+                    <option key={p.id} value={`${p.widthMm}x${p.lengthMm}`}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom Dimensions (W × L)</option>
+                </select>
+
+                <div className="flex items-center gap-1">
+                  <NumericInput
+                    min={300}
+                    max={5000}
+                    step={1}
+                    aria-label="Custom sheet width mm"
+                    value={settings.sheetWidthMm}
+                    onValueChange={(val) =>
+                      onUpdateSettings({
+                        ...settings,
+                        sheetWidthMm: val,
+                      })
+                    }
+                    className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                  <span className="text-xs text-slate-400">×</span>
+                  <NumericInput
+                    min={300}
+                    max={5000}
+                    step={1}
+                    aria-label="Custom sheet length mm"
+                    value={settings.sheetLengthMm}
+                    onValueChange={(val) =>
+                      onUpdateSettings({
+                        ...settings,
+                        sheetLengthMm: val,
+                      })
+                    }
+                    className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Gap Between Parts / Kerf */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Gap Between Parts / Kerf (mm)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <NumericInput
+                  min={0}
+                  max={200}
+                  step={0.5}
+                  allowDecimal
+                  aria-label="Gap between nested parts in mm"
+                  value={settings.partKerfMm}
+                  onValueChange={(val) =>
+                    onUpdateSettings({
+                      ...settings,
+                      partKerfMm: val,
+                    })
+                  }
+                  className="w-20 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+                <div className="flex items-center gap-1">
+                  {KERF_PRESETS.map((kp) => (
+                    <button
+                      key={kp.kerfMm}
+                      type="button"
+                      title={kp.label}
+                      onClick={() =>
+                        onUpdateSettings({ ...settings, partKerfMm: kp.kerfMm })
+                      }
+                      className={`px-2 py-1.5 text-[11px] font-mono tabular-nums rounded border transition-colors ${
+                        settings.partKerfMm === kp.kerfMm
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      {kp.kerfMm}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Sheet Edge Margin */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Sheet Edge Margin (mm)
+              </label>
+              <NumericInput
+                min={0}
+                max={500}
+                step={1}
+                aria-label="Sheet edge margin in mm"
+                value={settings.sheetMarginMm}
+                onValueChange={(val) =>
+                  onUpdateSettings({
+                    ...settings,
+                    sheetMarginMm: val,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            {/* 4. Allowed Rotation */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Allowed Auto Rotation
+              </label>
+              <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
+                {(
+                  [
+                    { id: '0_180', label: '0° / 180°' },
+                    { id: '0_90_180_270', label: '0/90/180/270°' },
+                  ] as { id: RotationMode; label: string }[]
+                ).map((rm) => (
+                  <button
+                    key={rm.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, rotationMode: rm.id })
+                    }
+                    className={`px-2 py-1.5 text-[11px] font-mono rounded transition-colors whitespace-nowrap ${
+                      settings.rotationMode === rm.id
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {rm.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. UNIFIED UTILIZATION & REAL-TIME SCRAP REDUCTION STRIP */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+          <div className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Sheets Required</div>
+            <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+              {nesting.totalSheets}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+              {isManualActive
+                ? 'Manual Interactive Layout'
+                : settings.groupByGauge
+                  ? 'Separated by gauge'
+                  : 'Mixed-gauge packing'}
+            </div>
+          </div>
+
+          <div className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Overall Utilization</div>
+            <div className="text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
+              {nesting.overallUtilizationPct.toFixed(1)}%
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+              Scrap {nesting.scrapPct.toFixed(1)}% · {nesting.totalPartsPlaced} parts
+            </div>
+          </div>
+
+          <div className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Used / Gross Sheet Area</div>
+            <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+              {nesting.totalUsedAreaSqM.toFixed(2)} m²
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+              of {nesting.totalSheetAreaSqM.toFixed(2)} m² gross stock
+            </div>
+          </div>
+
+          <div className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Net Weight & Corners</div>
+            <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+              {nesting.totalPartsWeightKg.toFixed(1)} kg
+            </div>
+            <div className="text-xs text-blue-700 dark:text-blue-400 mt-0.5 font-mono tabular-nums font-medium">
+              {cornerSummary.totalCorners} corners · Gross {nesting.totalGrossSheetWeightKg.toFixed(1)} kg
+            </div>
+          </div>
+        </div>
+
+        {nesting.totalSheets > 0 && (
+          <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-8 h-8 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0">
+                <TrendingDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Real-Time Scrap Reduction
+                  </span>
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400 font-medium">
+                    {nesting.winningAlgorithm}
+                  </span>
+                </div>
+                <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 mt-0.5">
+                  Baseline shelf: {nesting.baselineSheets} sheets ({nesting.baselineScrapPct.toFixed(1)}% scrap) → Current: {nesting.totalSheets} sheets ({nesting.scrapPct.toFixed(1)}% scrap)
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 lg:gap-6">
+              <div className="min-w-44 flex-1 sm:flex-none">
+                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mb-1">
+                  <span>Yield vs Baseline</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                    {nesting.scrapReductionPctPts > 0
+                      ? `-${nesting.scrapReductionPctPts.toFixed(1)}% scrap`
+                      : 'Minimum sheets reached'}
+                  </span>
+                </div>
+                <div className="h-2 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden flex">
+                  <div
+                    className="h-full bg-blue-600 dark:bg-blue-500 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, nesting.baselineUtilizationPct)}%`,
+                    }}
+                    title={`Baseline Shelf Utilization: ${nesting.baselineUtilizationPct.toFixed(1)}%`}
+                  />
+                  {nesting.scrapReductionPctPts > 0 && (
+                    <div
+                      className="h-full bg-emerald-500 dark:bg-emerald-400 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(
+                          100 - nesting.baselineUtilizationPct,
+                          nesting.scrapReductionPctPts
+                        )}%`,
+                      }}
+                      title={`Yield Gain / Scrap Reduction: +${nesting.scrapReductionPctPts.toFixed(1)}%`}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 text-xs font-mono tabular-nums border-l border-slate-200 dark:border-slate-800 pl-4">
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Sheets Saved</div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                    {nesting.sheetsSaved} {nesting.sheetsSaved === 1 ? 'sheet' : 'sheets'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Scrap Eliminated</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {nesting.scrapAreaSavedSqM.toFixed(2)} m² · {nesting.materialWeightSavedKg.toFixed(1)} kg
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

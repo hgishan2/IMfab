@@ -115,13 +115,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               })}
               <input
                 type="number"
-                min={300}
-                max={6000}
-                step={50}
+                min={200}
+                max={5000}
+                step={1}
                 aria-label="Custom max duct length in mm"
                 value={settings.maxDuctLengthMm}
                 onChange={(e) =>
-                  update('maxDuctLengthMm', Math.max(300, Number(e.target.value) || 1200))
+                  update('maxDuctLengthMm', Math.min(5000, Math.max(200, Number(e.target.value) || 1200)))
                 }
                 className="px-2.5 py-2 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
@@ -297,11 +297,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </label>
                 <input
                   type="number"
-                  min={500}
-                  max={3000}
+                  min={200}
+                  max={5000}
+                  step={1}
                   value={settings.sheetWidthMm}
                   onChange={(e) =>
-                    update('sheetWidthMm', Math.max(500, Number(e.target.value) || 1220))
+                    update('sheetWidthMm', Math.min(5000, Math.max(200, Number(e.target.value) || 1220)))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
@@ -312,11 +313,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </label>
                 <input
                   type="number"
-                  min={800}
-                  max={6000}
+                  min={200}
+                  max={5000}
+                  step={1}
                   value={settings.sheetLengthMm}
                   onChange={(e) =>
-                    update('sheetLengthMm', Math.max(800, Number(e.target.value) || 2440))
+                    update('sheetLengthMm', Math.min(5000, Math.max(200, Number(e.target.value) || 2440)))
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />

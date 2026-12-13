@@ -240,8 +240,8 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
   const handleAddLength = (e: React.FormEvent) => {
     e.preventDefault();
     const val = Math.round(Number(newLengthMm) || 0);
-    if (val < 300 || val > 6000) {
-      flashNote('Standard duct length must be between 300 mm and 6000 mm.');
+    if (val < 300 || val > 5000) {
+      flashNote('Standard duct length must be between 300 mm and 5000 mm.');
       return;
     }
     if (settings.standardLengthsMm.includes(val)) {
@@ -1051,14 +1051,14 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={300}
-                      max={6000}
-                      step={50}
+                      min={200}
+                      max={5000}
+                      step={1}
                       value={settings.maxDuctLengthMm}
                       onChange={(e) =>
                         updateField(
                           'maxDuctLengthMm',
-                          Math.max(300, Number(e.target.value) || 1200)
+                          Math.min(5000, Math.max(200, Number(e.target.value) || 1200))
                         )
                       }
                       className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1072,11 +1072,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                       </label>
                       <input
                         type="number"
-                        min={300}
-                        max={6000}
-                        step={50}
+                        min={200}
+                        max={5000}
+                        step={1}
                         value={newLengthMm}
-                        onChange={(e) => setNewLengthMm(Number(e.target.value) || 1200)}
+                        onChange={(e) =>
+                          setNewLengthMm(Math.min(5000, Math.max(200, Number(e.target.value) || 1200)))
+                        }
                         className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                       />
                     </div>
@@ -1112,13 +1114,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     <input
                       type="number"
                       min={0}
-                      max={300}
-                      step={5}
+                      max={5000}
+                      step={1}
                       value={settings.fittingDefaults.straightCollarMm}
                       onChange={(e) =>
                         updateFittingDefault(
                           'straightCollarMm',
-                          Math.max(0, Number(e.target.value) || 0)
+                          Math.min(5000, Math.max(0, Number(e.target.value) || 0))
                         )
                       }
                       className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1131,14 +1133,14 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={50}
-                      max={1200}
-                      step={25}
+                      min={25}
+                      max={5000}
+                      step={1}
                       value={settings.fittingDefaults.elbowThroatRadiusMm}
                       onChange={(e) =>
                         updateFittingDefault(
                           'elbowThroatRadiusMm',
-                          Math.max(50, Number(e.target.value) || 250)
+                          Math.min(5000, Math.max(25, Number(e.target.value) || 250))
                         )
                       }
                       className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1152,13 +1154,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     <input
                       type="number"
                       min={10}
-                      max={120}
-                      step={5}
+                      max={5000}
+                      step={1}
                       value={settings.fittingDefaults.endCapHemMm}
                       onChange={(e) =>
                         updateFittingDefault(
                           'endCapHemMm',
-                          Math.max(10, Number(e.target.value) || 35)
+                          Math.min(5000, Math.max(10, Number(e.target.value) || 35))
                         )
                       }
                       className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1167,18 +1169,18 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
 
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Default Offset Angle (°)
+                      Default Offset Dimension (mm)
                     </label>
                     <input
                       type="number"
-                      min={5}
-                      max={75}
+                      min={0}
+                      max={5000}
                       step={1}
-                      value={settings.fittingDefaults.offsetAngleDeg}
+                      value={settings.fittingDefaults.offsetDefaultMm ?? 250}
                       onChange={(e) =>
                         updateFittingDefault(
-                          'offsetAngleDeg',
-                          Math.min(75, Math.max(5, Number(e.target.value) || 30))
+                          'offsetDefaultMm',
+                          Math.min(5000, Math.max(0, Number(e.target.value) || 0))
                         )
                       }
                       className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1504,13 +1506,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                             <td className="py-2 px-3 text-right">
                               <input
                                 type="number"
-                                min={500}
-                                max={3000}
-                                step={10}
+                                min={200}
+                                max={5000}
+                                step={1}
                                 value={preset.widthMm}
                                 onChange={(e) =>
                                   handleUpdateSheetPreset(preset.id, {
-                                    widthMm: Math.max(500, Number(e.target.value) || 1220),
+                                    widthMm: Math.min(5000, Math.max(200, Number(e.target.value) || 1220)),
                                   })
                                 }
                                 className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1519,13 +1521,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                             <td className="py-2 px-3 text-right">
                               <input
                                 type="number"
-                                min={800}
-                                max={6000}
-                                step={10}
+                                min={200}
+                                max={5000}
+                                step={1}
                                 value={preset.lengthMm}
                                 onChange={(e) =>
                                   handleUpdateSheetPreset(preset.id, {
-                                    lengthMm: Math.max(800, Number(e.target.value) || 2440),
+                                    lengthMm: Math.min(5000, Math.max(200, Number(e.target.value) || 2440)),
                                   })
                                 }
                                 className="w-24 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -1572,11 +1574,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={500}
-                      max={3000}
-                      step={10}
+                      min={200}
+                      max={5000}
+                      step={1}
                       value={newSheetWidth}
-                      onChange={(e) => setNewSheetWidth(Number(e.target.value) || 1220)}
+                      onChange={(e) =>
+                        setNewSheetWidth(Math.min(5000, Math.max(200, Number(e.target.value) || 1220)))
+                      }
                       className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
@@ -1586,11 +1590,13 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={800}
-                      max={6000}
-                      step={10}
+                      min={200}
+                      max={5000}
+                      step={1}
                       value={newSheetLength}
-                      onChange={(e) => setNewSheetLength(Number(e.target.value) || 2440)}
+                      onChange={(e) =>
+                        setNewSheetLength(Math.min(5000, Math.max(200, Number(e.target.value) || 2440)))
+                      }
                       className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>

@@ -398,13 +398,23 @@ export default function App() {
     () => computePartsSignature(items, settings),
     [items, settings]
   );
-  const { result: effectiveNesting, isManualActive } = useMemo(
+  const { result: effectiveNesting, isManualActive, removedParts } = useMemo(
     () => applyManualNestLayout(autoNesting, manualNestLayout, partsSignature, settings),
     [autoNesting, manualNestLayout, partsSignature, settings]
   );
 
-  const handleCommitManualSheets = (nextSheets: NestedSheet[]) => {
-    setManualNestLayout(extractManualNestLayout(nextSheets, partsSignature));
+  const removedInstanceIds = useMemo(
+    () => removedParts.map((p) => p.instanceId),
+    [removedParts]
+  );
+
+  const handleCommitManualSheets = (
+    nextSheets: NestedSheet[],
+    nextRemovedIds: string[] = removedInstanceIds
+  ) => {
+    setManualNestLayout(
+      extractManualNestLayout(nextSheets, partsSignature, nextRemovedIds)
+    );
   };
 
   const handleResetAutoNest = () => {
@@ -507,6 +517,11 @@ export default function App() {
           ? settings.maxDuctLengthMm
           : (dp.lengthOrRadius ?? 450),
       angle: dp.angle ?? 0,
+      offsetMm:
+        dp.offsetMm ??
+        (targetType === 'Offset'
+          ? (settings.fittingDefaults?.offsetDefaultMm ?? 250)
+          : undefined),
       flangeType: settings.defaultFlangeType,
       gauge: settings.defaultGauge,
       quantity: 1,
@@ -607,9 +622,9 @@ export default function App() {
       />
 
       {/* Workspace Sub-Toolbar: Local IndexedDB Jobs, Backup JSON, Mode Toggle, Guidelines & Theme */}
-      <div className="no-print border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70">
-        <div className="max-w-[1440px] mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="no-print border-b border-slate-200 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/85 backdrop-blur-sm">
+        <div className="max-w-[1440px] mx-auto px-6 py-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             {/* Local IndexedDB Job Switcher */}
             <div className="inline-flex items-center gap-1.5">
               <span title="Stored locally in IndexedDB" className="inline-flex shrink-0">
@@ -619,10 +634,10 @@ export default function App() {
                 aria-label="Active fabrication job"
                 value={activeJobId}
                 onChange={(e) => handleSelectJob(e.target.value)}
-                className="max-w-56 px-2 py-1 text-xs font-semibold rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                className="max-w-52 px-1.5 py-1 text-xs font-semibold rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
               >
                 {jobs.map((job) => (
-                  <option key={job.id} value={job.id}>
+                  <option key={job.id} value={job.id} className="bg-white dark:bg-slate-950">
                     {job.name}
                   </option>
                 ))}
@@ -631,9 +646,9 @@ export default function App() {
                 type="button"
                 onClick={handleCreateNewJob}
                 title="Create new local job in IndexedDB"
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
               >
-                <FolderPlus className="w-3 h-3" />
+                <FolderPlus className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                 New Job
               </button>
               {jobs.length > 1 && (
@@ -642,30 +657,30 @@ export default function App() {
                   onClick={handleDeleteCurrentJob}
                   title="Delete current local job"
                   aria-label="Delete current local job"
-                  className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors"
+                  className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">|</span>
-
-            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              {projectTotals.itemCount} Items
-            </span>
-            <span aria-hidden="true" className="text-slate-400">·</span>
-            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              {projectTotals.totalArea.toFixed(2)} m²
-            </span>
-            <span aria-hidden="true" className="text-slate-400">·</span>
-            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 font-medium">
-              {projectTotals.totalWeight.toFixed(1)} kg
-            </span>
-            <span aria-hidden="true" className="text-slate-400">·</span>
-            <span className="font-mono tabular-nums text-blue-700 dark:text-blue-400 font-semibold">
-              {projectTotals.totalCorners} Corners
-            </span>
+            <div className="hidden md:flex items-center gap-2 border-l border-slate-200 dark:border-slate-800 pl-3 font-mono tabular-nums text-[11px]">
+              <span className="text-slate-600 dark:text-slate-400">
+                {projectTotals.itemCount} Items
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="text-slate-600 dark:text-slate-400">
+                {projectTotals.totalArea.toFixed(2)} m²
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="text-slate-800 dark:text-slate-200 font-medium">
+                {projectTotals.totalWeight.toFixed(1)} kg
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                {projectTotals.totalCorners} Corners
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -677,37 +692,39 @@ export default function App() {
               onChange={(e) => void handleImportBackupJson(e)}
               className="hidden"
             />
-            <button
-              type="button"
-              onClick={handleExportBackupJson}
-              title="Export all jobs, guidelines, cutting lists & nesting settings to JSON"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>Export JSON</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => backupInputRef.current?.click()}
-              title="Restore jobs, guidelines & settings from a JSON backup"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Import JSON</span>
-            </button>
+            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-slate-900 overflow-hidden">
+              <button
+                type="button"
+                onClick={handleExportBackupJson}
+                title="Export all jobs, guidelines, cutting lists & nesting settings to JSON"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => backupInputRef.current?.click()}
+                title="Restore jobs, guidelines & settings from a JSON backup"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border-l border-slate-200 dark:border-slate-700/90 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Import JSON</span>
+              </button>
+            </div>
 
             {/* Simple vs Advanced Interface Switch */}
             <div
               role="group"
               aria-label="Interface Mode"
-              className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700"
+              className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-md border border-slate-200 dark:border-slate-700"
             >
               <button
                 type="button"
                 onClick={() => handleSwitchMode('simple')}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   isSimple
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -716,9 +733,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSwitchMode('advanced')}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   !isSimple
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -730,10 +747,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Fabrication Guidelines</span>
+                <span>Guidelines</span>
                 <span className="hidden xl:inline font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {settings.maxDuctLengthMm}mm · +{flangeAllowance} · +{seamAllowance} · {settings.defaultGauge}
                 </span>
@@ -744,7 +761,7 @@ export default function App() {
               type="button"
               onClick={() => setIsDark((d) => !d)}
               aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
               {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
               <span className="hidden sm:inline">{isDark ? 'Light' : 'Dark'}</span>
@@ -816,6 +833,7 @@ export default function App() {
             items={items}
             settings={settings}
             nesting={effectiveNesting}
+            removedParts={removedParts}
             isManualActive={isManualActive}
             simpleMode={isSimple}
             onUpdateSettings={setSettings}

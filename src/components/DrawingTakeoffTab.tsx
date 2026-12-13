@@ -1031,30 +1031,16 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
                         <td className="px-1.5 py-1.5 text-right">
                           <input
                             type="number"
-                            min={50}
-                            step={25}
+                            min={25}
+                            max={5000}
+                            step={1}
                             value={row.width1}
                             onChange={(e) =>
                               updateRow(row.tempId, {
-                                width1: Math.max(50, Number(e.target.value) || 50),
+                                width1: Math.min(5000, Math.max(25, Number(e.target.value) || 25)),
                               })
                             }
-                            className="w-14 px-1 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                          />
-                        </td>
-
-                        <td className="px-1.5 py-1.5 text-right">
-                          <input
-                            type="number"
-                            min={50}
-                            step={25}
-                            value={row.depth1}
-                            onChange={(e) =>
-                              updateRow(row.tempId, {
-                                depth1: Math.max(50, Number(e.target.value) || 50),
-                              })
-                            }
-                            className="w-14 px-1 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            className="w-16 px-1.5 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                           />
                         </td>
 
@@ -1062,14 +1048,31 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
                           <input
                             type="number"
                             min={25}
-                            step={25}
+                            max={5000}
+                            step={1}
+                            value={row.depth1}
+                            onChange={(e) =>
+                              updateRow(row.tempId, {
+                                depth1: Math.min(5000, Math.max(25, Number(e.target.value) || 25)),
+                              })
+                            }
+                            className="w-16 px-1.5 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        </td>
+
+                        <td className="px-1.5 py-1.5 text-right">
+                          <input
+                            type="number"
+                            min={10}
+                            max={5000}
+                            step={1}
                             value={row.lengthOrRadius}
                             onChange={(e) =>
                               updateRow(row.tempId, {
-                                lengthOrRadius: Math.max(25, Number(e.target.value) || 100),
+                                lengthOrRadius: Math.min(5000, Math.max(10, Number(e.target.value) || 100)),
                               })
                             }
-                            className="w-16 px-1 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            className="w-16 px-1.5 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                           />
                         </td>
 

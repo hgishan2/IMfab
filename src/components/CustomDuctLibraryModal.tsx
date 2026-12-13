@@ -310,10 +310,13 @@ export const CustomDuctLibraryModal: React.FC<CustomDuctLibraryModalProps> = ({
                     </label>
                     <input
                       type="number"
-                      min={25}
-                      step={25}
+                      min={10}
+                      max={5000}
+                      step={1}
                       value={tplDepth}
-                      onChange={(e) => setTplDepth(Math.max(25, Number(e.target.value) || 200))}
+                      onChange={(e) =>
+                        setTplDepth(Math.min(5000, Math.max(10, Number(e.target.value) || 200)))
+                      }
                       className="w-full px-2.5 py-1.5 font-mono tabular-nums text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>

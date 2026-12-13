@@ -1,6 +1,6 @@
 import React from 'react';
 import { DuctItem, FabricationSettings } from '../types/duct';
-import { normalizeFittingType } from '../lib/constants';
+import { normalizeFittingType, resolveOffsetDimensionMm } from '../lib/constants';
 import { scaleCustomPartGeometry } from '../lib/customLibrary';
 import { computeVavBoxDimensions, parseSizePairMm } from '../lib/itemLibrary';
 import { resolveReducerPositions } from '../lib/unfolding';
@@ -736,8 +736,9 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
     // 7. Offset (Horizontal / Vertical)
     if (ft === 'Offset') {
       const isVert = item.offsetDirection === 'vertical';
-      const alphaRad = (Math.min(60, Math.max(5, angleDeg)) * Math.PI) / 180;
-      const shift = Math.round(LR * Math.tan(alphaRad));
+      const shift = Math.round(
+        resolveOffsetDimensionMm(item, settings.fittingDefaults?.offsetDefaultMm ?? 250)
+      );
       const inCurveView = (view === 'top' && !isVert) || (view === 'side' && isVert);
       const s1 = view === 'top' ? W1 : D1;
       const s2 = view === 'top' ? W2 : D2;
@@ -758,8 +759,8 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
             <polygon points={pts} fill={fillSteel} stroke={strokeSteel} strokeWidth={1.6} />
             <line x1={mx(col)} y1={my(0)} x2={mx(col)} y2={my(s1)} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
             <line x1={mx(col + LR)} y1={my(shift)} x2={mx(col + LR)} y2={my(shift + s2)} stroke={strokeDash} strokeWidth={0.9} strokeDasharray="4 3" />
-            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`L ${LR} · ${angleDeg}°`} />
-            <DimV y1={my(shift)} y2={my(0)} xAnchor={ox + pw} xDim={ox + pw + 24} label={`Off ${shift}`} />
+            <DimH x1={ox} x2={ox + pw} yAnchor={oy + ph} yDim={oy + ph + 18} label={`L ${LR}`} />
+            <DimV y1={my(shift)} y2={my(0)} xAnchor={ox + pw} xDim={ox + pw + 24} label={`Off ${shift} mm`} />
           </>
         );
       }

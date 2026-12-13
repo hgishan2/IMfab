@@ -230,16 +230,28 @@ export function normalizeCuttingItems(raw?: unknown): DuctItem[] {
       lib_id: typeof it.lib_id === 'string' && it.lib_id ? it.lib_id : undefined,
       material: typeof it.material === 'string' && it.material ? it.material : undefined,
       custom_specs,
-      width1: Math.max(40, Number(it.width1) || 400),
-      depth1: Math.max(40, Number(it.depth1) || 300),
-      width2: Math.max(40, Number(it.width2) || Number(it.width1) || 400),
-      depth2: Math.max(40, Number(it.depth2) || Number(it.depth1) || 300),
-      lengthOrRadius: Math.max(20, Number(it.lengthOrRadius) || 1200),
+      width1: Math.min(5000, Math.max(25, Number(it.width1) || 400)),
+      depth1: Math.min(5000, Math.max(25, Number(it.depth1) || 300)),
+      width2: Math.min(5000, Math.max(25, Number(it.width2) || Number(it.width1) || 400)),
+      depth2: Math.min(5000, Math.max(25, Number(it.depth2) || Number(it.depth1) || 300)),
+      lengthOrRadius: Math.min(5000, Math.max(10, Number(it.lengthOrRadius) || 1200)),
       angle: Number.isFinite(Number(it.angle)) ? Number(it.angle) : 0,
+      offsetMm:
+        typeof it.offsetMm === 'number' && Number.isFinite(it.offsetMm)
+          ? Math.min(5000, Math.max(0, it.offsetMm))
+          : undefined,
       flangeType: typeof it.flangeType === 'string' && it.flangeType ? it.flangeType : 'TDC/TDF',
       gauge: typeof it.gauge === 'string' && it.gauge ? it.gauge : '22G',
       quantity: Math.max(1, Number(it.quantity) || 1),
-      foldLayoutMode: it.foldLayoutMode,
+      foldLayoutMode:
+        it.foldLayoutMode === 'full-wrap' ||
+        it.foldLayoutMode === 'u-fold' ||
+        it.foldLayoutMode === 'l-wrapper' ||
+        it.foldLayoutMode === 'three-piece' ||
+        it.foldLayoutMode === 'four-piece' ||
+        it.foldLayoutMode === 'auto'
+          ? it.foldLayoutMode
+          : undefined,
       offsetDirection: it.offsetDirection,
       eccentricAlign: it.eccentricAlign,
       goreCount: it.goreCount,
@@ -258,6 +270,9 @@ function normalizeManualLayout(raw: unknown): ManualNestLayout | null {
   return {
     partsSignature: obj.partsSignature,
     placements: obj.placements,
+    removedInstanceIds: Array.isArray(obj.removedInstanceIds)
+      ? obj.removedInstanceIds.filter((id): id is string => typeof id === 'string')
+      : undefined,
   };
 }
 

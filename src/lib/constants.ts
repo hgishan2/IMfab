@@ -22,6 +22,7 @@ export interface FittingCatalogEntry {
   usesAngle: boolean;
   usesGoreCount?: boolean;
   usesOffsetDir?: boolean;
+  usesOffsetDim?: boolean;
   usesAlignment?: boolean;
   w1Label: string;
   d1Label: string;
@@ -141,25 +142,27 @@ export const FITTING_CATALOG: FittingCatalogEntry[] = [
     type: 'Offset',
     category: 'rectangular',
     shortLabel: 'Offset (H/V)',
-    description: 'Horizontal or vertical S-offset duct run around beams/columns.',
+    description: 'Horizontal or vertical S-offset duct run around beams/columns using lateral offset dimension (mm).',
     isRoundPrimary: false,
     isRoundSecondary: false,
     usesSecondDim: true,
-    usesAngle: true,
+    usesAngle: false,
     usesOffsetDir: true,
+    usesOffsetDim: true,
     w1Label: 'Inlet W1',
     d1Label: 'Depth D1',
     w2Label: 'Outlet W2',
     d2Label: 'Outlet D2',
     lenLabel: 'Axial Len',
-    angleLabel: 'Offset (°)',
+    angleLabel: 'Offset (mm)',
     defaultPatch: {
       width1: 450,
       depth1: 300,
       width2: 450,
       depth2: 300,
       lengthOrRadius: 500,
-      angle: 28,
+      angle: 0,
+      offsetMm: 250,
       offsetDirection: 'horizontal',
     },
   },
@@ -360,6 +363,24 @@ export function isRoundFittingType(type: FittingType): boolean {
   return getFittingCatalogEntry(type).category === 'round';
 }
 
+/**
+ * Resolves lateral offset dimension in mm (supports legacy items saved with angle)
+ */
+export function resolveOffsetDimensionMm(
+  item: Pick<DuctItem, 'offsetMm' | 'angle' | 'lengthOrRadius'>,
+  fallbackMm = 250
+): number {
+  if (typeof item.offsetMm === 'number' && Number.isFinite(item.offsetMm)) {
+    return Math.min(5000, Math.max(0, item.offsetMm));
+  }
+  if (typeof item.angle === 'number' && item.angle > 0) {
+    const L = Math.max(100, item.lengthOrRadius || 500);
+    const alphaDeg = Math.min(60, Math.max(5, item.angle));
+    return Math.min(5000, Math.round(L * Math.tan((alphaDeg * Math.PI) / 180)));
+  }
+  return Math.min(5000, Math.max(0, fallbackMm));
+}
+
 export const DEFAULT_FLANGE_PROFILES: FlangeProfile[] = [
   {
     id: 'TDC/TDF',
@@ -455,6 +476,7 @@ export const DEFAULT_FITTING_DEFAULTS: FittingGeometryDefaults = {
   elbowThroatRadiusMm: 250,
   endCapHemMm: 35,
   offsetAngleDeg: 30,
+  offsetDefaultMm: 250,
   cornerNotchMm: 12,
   cncFeedRateMmMin: 3600,
   cncPierceDelaySec: 0.4,
@@ -589,7 +611,7 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     gauge: '22G',
     quantity: 2,
     foldLayoutMode: 'auto',
-    notes: 'Auto-optimizes to Full Wrap (3 folds) at 1200 mm max joint',
+    notes: 'Default 2-part layout (2× L-Wrapper / U+1) split at 1200 mm max joint',
   },
   {
     id: 'item-2',
@@ -666,12 +688,13 @@ export const INITIAL_CUTTING_LIST: DuctItem[] = [
     width2: 450,
     depth2: 300,
     lengthOrRadius: 500,
-    angle: 28,
+    angle: 0,
+    offsetMm: 250,
     flangeType: 'Slip & Drive',
     gauge: '24G',
     quantity: 1,
     offsetDirection: 'horizontal',
-    notes: 'Beam clearance horizontal offset',
+    notes: 'Beam clearance horizontal offset (250 mm shift)',
   },
   {
     id: 'item-7',

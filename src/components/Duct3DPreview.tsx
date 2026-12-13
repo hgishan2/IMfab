@@ -4,7 +4,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Box, Columns2, Grid, Layers, RotateCcw } from 'lucide-react';
 import { DuctItem, FabricationSettings } from '../types/duct';
-import { getFittingCatalogEntry, normalizeFittingType } from '../lib/constants';
+import {
+  getFittingCatalogEntry,
+  normalizeFittingType,
+  resolveOffsetDimensionMm,
+} from '../lib/constants';
 import { scaleCustomPartGeometry } from '../lib/customLibrary';
 import {
   computeVavBoxDimensions,
@@ -215,7 +219,8 @@ function makeRectLoop(
 function buildDuctCompositeMesh(
   item: DuctItem,
   wireframe: boolean,
-  showSeamsAndFlanges: boolean
+  showSeamsAndFlanges: boolean,
+  defaultOffsetMm = 250
 ): THREE.Group {
   const S = 0.001; // 1 unit = 1 meter (1000 mm)
   const ft = normalizeFittingType(item.fittingType);
@@ -861,8 +866,8 @@ function buildDuctCompositeMesh(
       root.add(f1, f2);
     }
   } else if (ft === 'Offset') {
-    const alpha = (Math.min(60, Math.max(5, item.angle || 28)) * Math.PI) / 180;
-    const shift = LR * Math.tan(alpha);
+    const shiftMm = resolveOffsetDimensionMm(item, defaultOffsetMm);
+    const shift = shiftMm * S;
     const isVert = item.offsetDirection === 'vertical';
     const ringA = makeRectLoop(0, 0, -LR * 0.5, W1, D1);
     const ringB = makeRectLoop(isVert ? 0 : shift, isVert ? shift : 0, LR * 0.5, W2, D2);
@@ -1333,7 +1338,12 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
       return;
     }
 
-    const meshGroup = buildDuctCompositeMesh(item, wireframe, showSeams);
+    const meshGroup = buildDuctCompositeMesh(
+      item,
+      wireframe,
+      showSeams,
+      settings.fittingDefaults?.offsetDefaultMm ?? 250
+    );
     scene.add(meshGroup);
     ductGroupRef.current = meshGroup;
 
@@ -1356,7 +1366,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     };
     resetViewRef.current = fitCamera;
     fitCamera();
-  }, [item, wireframe, showSeams, showGrid]);
+  }, [item, wireframe, showSeams, showGrid, settings.fittingDefaults?.offsetDefaultMm]);
 
   useEffect(() => {
     if (gridRef.current) {
@@ -1563,7 +1573,11 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
                   <div>
                     {isHoodRole ? 'Canopy Height' : specEntry?.lenLabel ?? 'Length'}:{' '}
                     <span className="text-slate-900 font-semibold">{item.lengthOrRadius} mm</span>
-                    {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
+                    {specEntry?.usesOffsetDim
+                      ? ` · Offset ${resolveOffsetDimensionMm(item, settings.fittingDefaults?.offsetDefaultMm ?? 250)} mm`
+                      : specEntry?.usesAngle
+                        ? ` · ${item.angle}°`
+                        : ''}
                   </div>
                 </>
               )}
@@ -1631,7 +1645,11 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
               <span>
                 {isHoodRole ? 'Height' : specEntry?.lenLabel ?? 'Length'}:{' '}
                 <strong className="text-slate-900 dark:text-slate-100">{item.lengthOrRadius} mm</strong>
-                {specEntry?.usesAngle ? ` · ${item.angle}°` : ''}
+                {specEntry?.usesOffsetDim
+                  ? ` · Offset ${resolveOffsetDimensionMm(item, settings.fittingDefaults?.offsetDefaultMm ?? 250)} mm`
+                  : specEntry?.usesAngle
+                    ? ` · ${item.angle}°`
+                    : ''}
                 {isHoodRole && hoodAlign ? ` · Plain Top (${hoodAlign})` : ''}
               </span>
             </>

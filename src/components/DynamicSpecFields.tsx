@@ -16,6 +16,7 @@ import {
   inferGaugeFromMaterial,
   syncDuctItemEnvelopeFromSpecs,
 } from '../lib/itemLibrary';
+import { NumericInput } from './NumericInput';
 
 interface DynamicSpecFieldsProps {
   item: DuctItem;
@@ -73,12 +74,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Width (mm)
                 </label>
-                <input
-                  type="number"
-                  min={80}
-                  step={25}
+                <NumericInput
+                  min={50}
+                  max={5000}
+                  step={1}
                   value={Number(specs.width_mm ?? 500)}
-                  onChange={(e) => updateSpec('width_mm', Math.max(80, Number(e.target.value) || 80))}
+                  onValueChange={(val) => updateSpec('width_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -88,14 +89,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 {isRound ? 'Diameter (mm)' : 'Height (mm)'}
               </label>
-              <input
-                type="number"
-                min={80}
-                step={25}
+              <NumericInput
+                min={50}
+                max={5000}
+                step={1}
                 value={Number(specs.height_or_dia_mm ?? 300)}
-                onChange={(e) =>
-                  updateSpec('height_or_dia_mm', Math.max(80, Number(e.target.value) || 80))
-                }
+                onValueChange={(val) => updateSpec('height_or_dia_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -104,12 +103,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Casing Depth (mm)
               </label>
-              <input
-                type="number"
-                min={80}
-                step={10}
+              <NumericInput
+                min={50}
+                max={5000}
+                step={1}
                 value={Number(specs.depth_mm ?? 150)}
-                onChange={(e) => updateSpec('depth_mm', Math.max(80, Number(e.target.value) || 150))}
+                onValueChange={(val) => updateSpec('depth_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -167,12 +166,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Length (mm)
               </label>
-              <input
-                type="number"
-                min={400}
-                step={50}
+              <NumericInput
+                min={200}
+                max={5000}
+                step={1}
                 value={Number(specs.length_mm ?? 2000)}
-                onChange={(e) => updateSpec('length_mm', Math.max(400, Number(e.target.value) || 400))}
+                onValueChange={(val) => updateSpec('length_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -181,12 +180,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Width / Depth (mm)
               </label>
-              <input
-                type="number"
-                min={400}
-                step={50}
+              <NumericInput
+                min={200}
+                max={5000}
+                step={1}
                 value={Number(specs.width_mm ?? 1100)}
-                onChange={(e) => updateSpec('width_mm', Math.max(400, Number(e.target.value) || 400))}
+                onValueChange={(val) => updateSpec('width_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -196,12 +195,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Canopy Height (mm)
                 </label>
-                <input
-                  type="number"
-                  min={200}
-                  step={25}
+                <NumericInput
+                  min={150}
+                  max={5000}
+                  step={1}
                   value={Number(specs.height_mm ?? 550)}
-                  onChange={(e) => updateSpec('height_mm', Math.max(200, Number(e.target.value) || 200))}
+                  onValueChange={(val) => updateSpec('height_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -211,14 +210,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                   <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                     Front Height (mm)
                   </label>
-                  <input
-                    type="number"
-                    min={200}
-                    step={25}
+                  <NumericInput
+                    min={150}
+                    max={5000}
+                    step={1}
                     value={Number(specs.front_height_mm ?? 450)}
-                    onChange={(e) =>
-                      updateSpec('front_height_mm', Math.max(200, Number(e.target.value) || 200))
-                    }
+                    onValueChange={(val) => updateSpec('front_height_mm', val)}
                     className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
@@ -226,14 +223,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                   <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                     Rear Height (mm)
                   </label>
-                  <input
-                    type="number"
-                    min={200}
-                    step={25}
+                  <NumericInput
+                    min={150}
+                    max={5000}
+                    step={1}
                     value={Number(specs.rear_height_mm ?? 600)}
-                    onChange={(e) =>
-                      updateSpec('rear_height_mm', Math.max(200, Number(e.target.value) || 200))
-                    }
+                    onValueChange={(val) => updateSpec('rear_height_mm', val)}
                     className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
@@ -355,14 +350,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Box Length (mm)
               </label>
-              <input
-                type="number"
-                min={150}
-                step={50}
+              <NumericInput
+                min={100}
+                max={5000}
+                step={1}
                 value={Number(specs.box_length_mm ?? 600)}
-                onChange={(e) =>
-                  updateSpec('box_length_mm', Math.max(150, Number(e.target.value) || 150))
-                }
+                onValueChange={(val) => updateSpec('box_length_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -463,19 +456,18 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Inlet Spigot Ø (mm)
               </label>
-              <input
-                type="number"
-                min={100}
-                step={25}
+              <NumericInput
+                min={80}
+                max={5000}
+                step={1}
                 value={vavDim.inletDia}
-                onChange={(e) => {
-                  const nextDia = Math.max(100, Number(e.target.value) || 100);
+                onValueChange={(nextDia) => {
                   const lining = Number(specs.acoustic_lining_mm ?? 25) || 0;
                   const nextSpecs: CustomSpecsRecord = {
                     ...specs,
                     inlet_dia_mm: nextDia,
-                    box_width_mm: Math.max(260, Math.round((nextDia + lining * 2) * 1.25)),
-                    box_height_mm: Math.max(220, Math.round(nextDia + lining * 2)),
+                    box_width_mm: Math.min(5000, Math.max(260, Math.round((nextDia + lining * 2) * 1.25))),
+                    box_height_mm: Math.min(5000, Math.max(220, Math.round(nextDia + lining * 2))),
                   };
                   onChangeSpecs(
                     nextSpecs,
@@ -490,14 +482,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Airflow (CFM)
               </label>
-              <input
-                type="number"
-                min={50}
-                step={25}
+              <NumericInput
+                min={25}
+                max={25000}
+                step={1}
                 value={Number(specs.airflow_cfm ?? 650)}
-                onChange={(e) =>
-                  updateSpec('airflow_cfm', Math.max(50, Number(e.target.value) || 50))
-                }
+                onValueChange={(val) => updateSpec('airflow_cfm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -506,14 +496,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Box Width (mm)
               </label>
-              <input
-                type="number"
-                min={200}
-                step={25}
+              <NumericInput
+                min={150}
+                max={5000}
+                step={1}
                 value={vavDim.boxW}
-                onChange={(e) =>
-                  updateSpec('box_width_mm', Math.max(200, Number(e.target.value) || 200))
-                }
+                onValueChange={(val) => updateSpec('box_width_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -522,14 +510,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Box Height (mm)
               </label>
-              <input
-                type="number"
-                min={180}
-                step={25}
+              <NumericInput
+                min={150}
+                max={5000}
+                step={1}
                 value={vavDim.boxH}
-                onChange={(e) =>
-                  updateSpec('box_height_mm', Math.max(180, Number(e.target.value) || 180))
-                }
+                onValueChange={(val) => updateSpec('box_height_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -538,14 +524,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Box Length (mm)
               </label>
-              <input
-                type="number"
-                min={350}
-                step={50}
+              <NumericInput
+                min={200}
+                max={5000}
+                step={1}
                 value={vavDim.boxL}
-                onChange={(e) =>
-                  updateSpec('box_length_mm', Math.max(350, Number(e.target.value) || 350))
-                }
+                onValueChange={(val) => updateSpec('box_length_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -631,12 +615,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Width (mm)
                 </label>
-                <input
-                  type="number"
-                  min={80}
-                  step={25}
+                <NumericInput
+                  min={50}
+                  max={5000}
+                  step={1}
                   value={Number(specs.width_mm ?? 500)}
-                  onChange={(e) => updateSpec('width_mm', Math.max(80, Number(e.target.value) || 80))}
+                  onValueChange={(val) => updateSpec('width_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -646,14 +630,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 {isRound ? 'Diameter (mm)' : 'Height (mm)'}
               </label>
-              <input
-                type="number"
-                min={80}
-                step={25}
+              <NumericInput
+                min={50}
+                max={5000}
+                step={1}
                 value={Number(specs.height_or_dia_mm ?? 300)}
-                onChange={(e) =>
-                  updateSpec('height_or_dia_mm', Math.max(80, Number(e.target.value) || 80))
-                }
+                onValueChange={(val) => updateSpec('height_or_dia_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -676,14 +658,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Throat Radius (mm)
               </label>
-              <input
-                type="number"
-                min={100}
-                step={25}
+              <NumericInput
+                min={50}
+                max={5000}
+                step={1}
                 value={Number(specs.throat_radius_mm ?? 200)}
-                onChange={(e) =>
-                  updateSpec('throat_radius_mm', Math.max(100, Number(e.target.value) || 100))
-                }
+                onValueChange={(val) => updateSpec('throat_radius_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -692,14 +672,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Drop Length (mm)
               </label>
-              <input
-                type="number"
-                min={100}
-                step={25}
+              <NumericInput
+                min={50}
+                max={5000}
+                step={1}
                 value={Number(specs.drop_length_mm ?? 350)}
-                onChange={(e) =>
-                  updateSpec('drop_length_mm', Math.max(100, Number(e.target.value) || 100))
-                }
+                onValueChange={(val) => updateSpec('drop_length_mm', val)}
                 className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -746,14 +724,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Width (mm)
                 </label>
-                <input
-                  type="number"
-                  min={50}
-                  step={25}
+                <NumericInput
+                  min={25}
+                  max={5000}
+                  step={1}
                   value={Number(specs.width_mm ?? item.width1 ?? 400)}
-                  onChange={(e) =>
-                    updateSpec('width_mm', Math.max(50, Number(e.target.value) || 50))
-                  }
+                  onValueChange={(val) => updateSpec('width_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -761,14 +737,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Height (mm)
                 </label>
-                <input
-                  type="number"
-                  min={50}
-                  step={25}
+                <NumericInput
+                  min={25}
+                  max={5000}
+                  step={1}
                   value={Number(specs.height_or_dia_mm ?? item.depth1 ?? 300)}
-                  onChange={(e) =>
-                    updateSpec('height_or_dia_mm', Math.max(50, Number(e.target.value) || 50))
-                  }
+                  onValueChange={(val) => updateSpec('height_or_dia_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -776,14 +750,12 @@ export const DynamicSpecFields: React.FC<DynamicSpecFieldsProps> = ({
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Length / Depth (mm)
                 </label>
-                <input
-                  type="number"
-                  min={50}
-                  step={25}
+                <NumericInput
+                  min={25}
+                  max={5000}
+                  step={1}
                   value={Number(specs.depth_mm ?? item.lengthOrRadius ?? 400)}
-                  onChange={(e) =>
-                    updateSpec('depth_mm', Math.max(50, Number(e.target.value) || 50))
-                  }
+                  onValueChange={(val) => updateSpec('depth_mm', val)}
                   className="w-full px-2.5 py-1.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>

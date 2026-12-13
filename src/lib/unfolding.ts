@@ -16,6 +16,7 @@ import {
   getLockProfile,
   isRoundFittingType,
   normalizeFittingType,
+  resolveOffsetDimensionMm,
 } from './constants';
 import { scaleCustomPartGeometry } from './customLibrary';
 
@@ -272,7 +273,8 @@ function fitsSheetDimensions(
 }
 
 /**
- * Computes all feasible Fold / Wrap options for a Straight Duct given sheet & coil constraints
+ * Computes all feasible Fold / Wrap options for a Straight Duct given sheet & coil constraints.
+ * Default ('auto') prioritizes 2-part layouts (2× L-Wrapper or U-Fold + Cover), then 3-part, then 4-part.
  */
 export function getStraightDuctFoldAnalysis(
   item: DuctItem,
@@ -295,23 +297,28 @@ export function getStraightDuctFoldAnalysis(
   const uMainNet = Math.min(W + 2 * D, 2 * W + D);
   const uBlankW = S.femaleMm * 2 + uMainNet;
   const lBlankW = S.maleMm + W + D + S.femaleMm;
+  const threePartMaxW = Math.max(
+    lBlankW,
+    S.maleMm * 2 + W,
+    S.femaleMm * 2 + D
+  );
   const plateW = S.maleMm * 2 + Math.max(W, D);
 
   const options: FoldBreakdownOption[] = [
     {
-      mode: 'full-wrap',
-      label: 'Full Wrap (1 pc · 3 folds)',
-      fitsSheet: fitsSheetDimensions(fullW, H, settings),
-      piecesPerJoint: 1,
-      bendsPerPiece: 3,
-      totalBendsPerJoint: 3,
-      blankWidthMm: fullW,
+      mode: 'l-wrapper',
+      label: '2-Part — 2× L-Wrapper (1 fold ea)',
+      fitsSheet: fitsSheetDimensions(lBlankW, H, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 2,
+      blankWidthMm: lBlankW,
       blankHeightMm: H,
-      reason: `Perimeter ${2 * W + 2 * D} + seam ${S.maleMm + S.femaleMm} = ${fullW} mm`,
+      reason: `2× L-blank W${W}+D${D}+seam = ${lBlankW} mm (default)`,
     },
     {
       mode: 'u-fold',
-      label: 'U-Fold + Cover (2 pcs · 2 folds)',
+      label: '2-Part — U-Fold + Cover (U+1)',
       fitsSheet: fitsSheetDimensions(uBlankW, H, settings),
       piecesPerJoint: 2,
       bendsPerPiece: 2,
@@ -321,26 +328,37 @@ export function getStraightDuctFoldAnalysis(
       reason: `U-wrap ${uBlankW} mm (2 bends) + flat lid`,
     },
     {
-      mode: 'l-wrapper',
-      label: '2× L-Wrapper (2 pcs · 1 fold ea)',
-      fitsSheet: fitsSheetDimensions(lBlankW, H, settings),
-      piecesPerJoint: 2,
+      mode: 'three-piece',
+      label: '3-Part — L-Wrap + 2 Plates (1 fold)',
+      fitsSheet: fitsSheetDimensions(threePartMaxW, H, settings),
+      piecesPerJoint: 3,
       bendsPerPiece: 1,
-      totalBendsPerJoint: 2,
-      blankWidthMm: lBlankW,
+      totalBendsPerJoint: 1,
+      blankWidthMm: threePartMaxW,
       blankHeightMm: H,
-      reason: `L-half W${W}+D${D}+seam = ${lBlankW} mm`,
+      reason: `1× L-blank ${lBlankW} mm + 2 flat plates`,
     },
     {
       mode: 'four-piece',
-      label: '4-Piece Split (4 flat plates · 0 body folds)',
+      label: '4-Part — 4 Flat Plates (0 body folds)',
       fitsSheet: fitsSheetDimensions(plateW, H, settings),
       piecesPerJoint: 4,
       bendsPerPiece: 0,
       totalBendsPerJoint: 0,
       blankWidthMm: plateW,
       blankHeightMm: H,
-      reason: `Max plate ${plateW} mm (4 flat sides)`,
+      reason: `Max plate ${plateW} mm (4 separate sides)`,
+    },
+    {
+      mode: 'full-wrap',
+      label: '1-Part — Full Wrap (3 folds)',
+      fitsSheet: fitsSheetDimensions(fullW, H, settings),
+      piecesPerJoint: 1,
+      bendsPerPiece: 3,
+      totalBendsPerJoint: 3,
+      blankWidthMm: fullW,
+      blankHeightMm: H,
+      reason: `Perimeter ${2 * W + 2 * D} + seam ${S.maleMm + S.femaleMm} = ${fullW} mm`,
     },
   ];
 
@@ -350,19 +368,30 @@ export function getStraightDuctFoldAnalysis(
   if (requested !== 'auto') {
     selectedMode = requested;
   } else {
-    const firstFit = options.find((o) => o.fitsSheet);
-    selectedMode = firstFit ? firstFit.mode : 'four-piece';
+    // Straight duct default: 2 parts (2×L or U+1), falling back to 3-part then 4-part if oversized
+    const preferredOrder: Exclude<FoldLayoutMode, 'auto'>[] = [
+      'l-wrapper',
+      'u-fold',
+      'three-piece',
+      'four-piece',
+    ];
+    const autoPick = preferredOrder.find((m) =>
+      options.find((o) => o.mode === m && o.fitsSheet)
+    );
+    selectedMode = autoPick ?? 'four-piece';
   }
 
-  const chosen = options.find((o) => o.mode === selectedMode) ?? options[2];
+  const chosen = options.find((o) => o.mode === selectedMode) ?? options[0];
   const summaryLabel = `${Math.round(chosen.blankWidthMm)}×${Math.round(chosen.blankHeightMm)} · ${
     selectedMode === 'full-wrap'
-      ? 'Full Wrap (3 folds)'
+      ? '1-Part Wrap (3 folds)'
       : selectedMode === 'u-fold'
-        ? 'U-Fold (2 folds)'
+        ? '2-Part U+1 (2 folds)'
         : selectedMode === 'l-wrapper'
-          ? 'L-Wrap (1+1 folds)'
-          : '4-Piece (0 folds)'
+          ? '2-Part 2×L (1+1 folds)'
+          : selectedMode === 'three-piece'
+            ? '3-Part L+2 (1 fold)'
+            : '4-Part Flat (0 folds)'
   }`;
 
   return { selectedMode, options, summaryLabel };
@@ -571,6 +600,40 @@ function unfoldStraightDuct(item: DuctItem, settings: FabricationSettings): Flat
           'Flat Cover (0 folds)'
         );
       }
+    } else if (foldInfo.selectedMode === 'three-piece') {
+      makePanel(
+        segLen,
+        count,
+        `lwrap-3p-j${jIdx}`,
+        `L-Wrapper (W${W} + D${D})`,
+        [W, D],
+        S.maleMm,
+        S.femaleMm,
+        1,
+        'L-Wrapper (1 fold)'
+      );
+      makePanel(
+        segLen,
+        count,
+        `plate-w-3p-j${jIdx}`,
+        `Flat Plate (W${W})`,
+        [W],
+        S.maleMm,
+        S.maleMm,
+        1,
+        'Flat Plate (0 folds)'
+      );
+      makePanel(
+        segLen,
+        count,
+        `plate-d-3p-j${jIdx}`,
+        `Flat Plate (D${D})`,
+        [D],
+        S.femaleMm,
+        S.femaleMm,
+        1,
+        'Flat Plate (0 folds)'
+      );
     } else if (foldInfo.selectedMode === 'four-piece') {
       makePanel(
         segLen,
@@ -1244,6 +1307,434 @@ export function resolveReducerPositions(
   };
 }
 
+type Vec3 = [number, number, number];
+
+function dist3(a: Vec3, b: Vec3): number {
+  return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+}
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function lenSq3(a: Vec3): number {
+  return a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+}
+
+function norm3(a: Vec3): Vec3 {
+  const l = Math.max(1e-6, Math.hypot(a[0], a[1], a[2]));
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+
+function segmentsCross2D(a: Point2D, b: Point2D, c: Point2D, d: Point2D): boolean {
+  const ccw1 = (d.y - a.y) * (c.x - a.x) > (c.y - a.y) * (d.x - a.x);
+  const ccw2 = (d.y - b.y) * (c.x - b.x) > (c.y - b.y) * (d.x - b.x);
+  if (ccw1 === ccw2) return false;
+  const ccw3 = (c.y - a.y) * (b.x - a.x) > (b.y - a.y) * (c.x - a.x);
+  const ccw4 = (d.y - a.y) * (b.x - a.x) > (b.y - a.y) * (d.x - a.x);
+  return ccw3 !== ccw4;
+}
+
+function hasPolygonSelfIntersection(poly: Point2D[]): boolean {
+  const n = poly.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a1 = poly[i];
+    const a2 = poly[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const b1 = poly[j];
+      const b2 = poly[(j + 1) % n];
+      if (segmentsCross2D(a1, a2, b1, b2)) return true;
+    }
+  }
+  return false;
+}
+
+function offsetOutRight2D(a: Point2D, b: Point2D, dist: number): [Point2D, Point2D] {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.max(1e-4, Math.hypot(dx, dy));
+  const nx = dy / len;
+  const ny = -dx / len;
+  return [
+    { x: a.x + nx * dist, y: a.y + ny * dist },
+    { x: b.x + nx * dist, y: b.y + ny * dist },
+  ];
+}
+
+function lineIntersect2D(
+  a1: Point2D,
+  a2: Point2D,
+  b1: Point2D,
+  b2: Point2D
+): Point2D | null {
+  const dax = a2.x - a1.x;
+  const day = a2.y - a1.y;
+  const dbx = b2.x - b1.x;
+  const dby = b2.y - b1.y;
+  const denom = dax * dby - day * dbx;
+  if (Math.abs(denom) < 1e-4) return null;
+  const t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / denom;
+  return { x: a1.x + t * dax, y: a1.y + t * day };
+}
+
+/**
+ * Isometric unfolding of 1..4 contiguous reducer faces along their shared 3D fold crease(s).
+ * Panels connected by a fold are cut as a single continuous blank with bend etch lines and corner V-notches.
+ */
+function buildFoldedReducerChain(
+  faces: (0 | 1 | 2 | 3)[],
+  v0: Vec3[],
+  v1: Vec3[],
+  flange: number,
+  seamLeft: number,
+  seamRight: number
+): {
+  outer: Point2D[];
+  net: Point2D[];
+  bendLines: BendLine[];
+  dimensions: DimensionCallout[];
+  bboxW: number;
+  bboxH: number;
+} | null {
+  if (faces.length === 0) return null;
+
+  const pIn: Point2D[] = [];
+  const pOut: Point2D[] = [];
+
+  const k0 = faces[0];
+  const A1 = v0[k0];
+  const B1 = v0[(k0 + 1) % 4];
+  const A2 = v1[k0];
+  const B2 = v1[(k0 + 1) % 4];
+
+  const wIn0 = dist3(A1, B1);
+  const e0 = norm3(sub3(B1, A1));
+  const vA = sub3(A2, A1);
+  const vB = sub3(B2, A1);
+  const dxL = dot3(vA, e0);
+  const dyL = Math.sqrt(Math.max(0, lenSq3(vA) - dxL * dxL));
+  const dxR = dot3(vB, e0);
+  const dyR = Math.sqrt(Math.max(0, lenSq3(vB) - dxR * dxR));
+
+  pIn.push({ x: 0, y: 0 }, { x: wIn0, y: 0 });
+  pOut.push({ x: dxL, y: dyL }, { x: dxR, y: dyR });
+
+  for (let m = 1; m < faces.length; m++) {
+    const k = faces[m];
+    const P1 = pIn[m];
+    const P2 = pOut[m];
+    const C1 = v0[k];
+    const C2 = v1[k];
+    const N1 = v0[(k + 1) % 4];
+    const N2 = v1[(k + 1) % 4];
+
+    const cVec = sub3(C2, C1);
+    const eC = norm3(cVec);
+    const d2 = Math.max(1e-4, Math.hypot(P2.x - P1.x, P2.y - P1.y));
+    const uc = { x: (P2.x - P1.x) / d2, y: (P2.y - P1.y) / d2 };
+    const nc = { x: uc.y, y: -uc.x }; // outward right of P1 -> P2
+
+    const d1 = sub3(N1, C1);
+    const s1 = dot3(d1, eC);
+    const t1 = Math.sqrt(Math.max(0, lenSq3(d1) - s1 * s1));
+
+    const d2v = sub3(N2, C1);
+    const s2 = dot3(d2v, eC);
+    const t2 = Math.sqrt(Math.max(0, lenSq3(d2v) - s2 * s2));
+
+    pIn.push({ x: P1.x + s1 * uc.x + t1 * nc.x, y: P1.y + s1 * uc.y + t1 * nc.y });
+    pOut.push({ x: P1.x + s2 * uc.x + t2 * nc.x, y: P1.y + s2 * uc.y + t2 * nc.y });
+  }
+
+  const N = faces.length;
+  const net: Point2D[] = [...pIn, ...[...pOut].reverse()];
+
+  // Build outer boundary with flanges per face & miter/notch handling at crease corners
+  const outer: Point2D[] = [];
+  for (let m = 0; m < N; m++) {
+    const a = pIn[m];
+    const b = pIn[m + 1];
+    if (flange > 0) {
+      const [fa, fb] = offsetOutRight2D(a, b, flange);
+      if (m > 0) {
+        const prevStart = pIn[m - 1];
+        const [, prevFb] = offsetOutRight2D(prevStart, a, flange);
+        const crossPrev = (a.x - prevStart.x) * (b.y - a.y) - (a.y - prevStart.y) * (b.x - a.x);
+        if (crossPrev > 0.05) {
+          // Reflex V-notch opens outward -> return to corner point
+          outer.push(a, fa, fb);
+        } else {
+          const miter = lineIntersect2D(prevFb, prevFb, fa, fb);
+          void miter;
+          outer.push(fa, fb);
+        }
+      } else {
+        outer.push(fa, fb);
+      }
+      if (m === N - 1) outer.push(b);
+    } else {
+      outer.push(a);
+      if (m === N - 1) outer.push(b);
+    }
+  }
+
+  if (seamRight > 0) {
+    const [sr1, sr2] = offsetOutRight2D(pIn[N], pOut[N], seamRight);
+    outer.push(sr1, sr2);
+  }
+  outer.push(pOut[N]);
+
+  for (let m = N - 1; m >= 0; m--) {
+    const a = pOut[m + 1];
+    const b = pOut[m];
+    if (flange > 0) {
+      const [fa, fb] = offsetOutRight2D(a, b, flange);
+      if (m < N - 1) {
+        const prevA = pOut[m + 2];
+        const crossPrev = (a.x - prevA.x) * (b.y - a.y) - (a.y - prevA.y) * (b.x - a.x);
+        if (crossPrev < -0.05) {
+          // Small-end adjacent faces meet at obtuse angle (>180° inside) -> miter the flange edge cleanly
+          const [pFa, pFb] = offsetOutRight2D(prevA, a, flange);
+          const inter = lineIntersect2D(pFa, pFb, fa, fb);
+          if (inter) {
+            outer[outer.length - 1] = inter;
+            outer.push(fb);
+          } else {
+            outer.push(fa, fb);
+          }
+        } else {
+          outer.push(a, fa, fb);
+        }
+      } else {
+        outer.push(fa, fb);
+      }
+      if (m === 0) outer.push(b);
+    } else {
+      if (m === 0) outer.push(b);
+      else outer.push(b);
+    }
+  }
+
+  if (seamLeft > 0) {
+    const [sl1, sl2] = offsetOutRight2D(pOut[0], pIn[0], seamLeft);
+    outer.push(sl1, sl2);
+  }
+
+  const cleanedOuter = outer.filter((p, idx) => {
+    const prev = outer[(idx - 1 + outer.length) % outer.length];
+    return Math.hypot(p.x - prev.x, p.y - prev.y) > 0.05;
+  });
+
+  if (hasPolygonSelfIntersection(cleanedOuter)) {
+    return null;
+  }
+
+  const bendLines: BendLine[] = [];
+  for (let m = 1; m < N; m++) {
+    bendLines.push({
+      id: `red-fold-${m}`,
+      p1: pIn[m],
+      p2: pOut[m],
+      kind: 'bend',
+      label: '90° FOLD',
+      angleDeg: 90,
+    });
+  }
+  if (seamLeft > 0) {
+    bendLines.push({ id: 'seam-l', p1: pIn[0], p2: pOut[0], kind: 'seam', label: `+${seamLeft}` });
+  }
+  if (seamRight > 0) {
+    bendLines.push({ id: 'seam-r', p1: pIn[N], p2: pOut[N], kind: 'seam', label: `+${seamRight}` });
+  }
+  if (flange > 0) {
+    for (let m = 0; m < N; m++) {
+      bendLines.push(
+        { id: `fl-in-${m}`, p1: pIn[m], p2: pIn[m + 1], kind: 'flange' },
+        { id: `fl-out-${m}`, p1: pOut[m], p2: pOut[m + 1], kind: 'flange' }
+      );
+    }
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of cleanedOuter) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const bboxW = Math.round(maxX - minX);
+  const bboxH = Math.round(maxY - minY);
+  const dimensions: DimensionCallout[] = [
+    {
+      id: 'rc-in',
+      p1: pIn[0],
+      p2: pIn[N],
+      label: `${bboxW}×${bboxH} mm`,
+      offset: -30,
+    },
+  ];
+
+  return {
+    outer: cleanedOuter,
+    net,
+    bendLines,
+    dimensions,
+    bboxW,
+    bboxH,
+  };
+}
+
+export function getReducerFoldAnalysis(
+  item: DuctItem,
+  settings: FabricationSettings,
+  defaultEccentric = false
+): {
+  selectedMode: Exclude<FoldLayoutMode, 'auto'>;
+  options: FoldBreakdownOption[];
+  summaryLabel: string;
+} {
+  const W1 = Math.max(50, item.width1);
+  const D1 = Math.max(50, item.depth1);
+  const W2 = Math.max(50, item.width2 || W1);
+  const D2 = Math.max(50, item.depth2 || D1);
+  const L = Math.max(80, item.lengthOrRadius || 400);
+  const F = getFlangeAllowanceMm(item.flangeType, settings);
+  const S = getLockProfile(settings.seamType, settings);
+  const { b1L, b2L, b1B, b2B } = resolveReducerPositions(item, defaultEccentric);
+  const v0: Vec3[] = [
+    [b1L, b1B, 0],
+    [b1L + W1, b1B, 0],
+    [b1L + W1, b1B + D1, 0],
+    [b1L, b1B + D1, 0],
+  ];
+  const v1: Vec3[] = [
+    [b2L, b2B, L],
+    [b2L + W2, b2B, L],
+    [b2L + W2, b2B + D2, L],
+    [b2L, b2B + D2, L],
+  ];
+
+  const maxW = Math.max(W1, W2);
+  const maxD = Math.max(D1, D2);
+  const H = L + F * 2;
+
+  const lChain = buildFoldedReducerChain([0, 1], v0, v1, F, S.maleMm, S.femaleMm);
+  const uChain = buildFoldedReducerChain([3, 0, 1], v0, v1, F, S.femaleMm, S.femaleMm);
+  const fullChain = buildFoldedReducerChain([0, 1, 2, 3], v0, v1, F, S.maleMm, S.femaleMm);
+
+  const lW = lChain ? lChain.bboxW : maxW + maxD + S.maleMm + S.femaleMm;
+  const lH = lChain ? lChain.bboxH : H;
+  const uW = uChain ? uChain.bboxW : maxW + maxD * 2 + S.femaleMm * 2;
+  const uH = uChain ? uChain.bboxH : H;
+  const fullW = fullChain ? fullChain.bboxW : (maxW + maxD) * 2 + S.maleMm + S.femaleMm;
+  const fullH = fullChain ? fullChain.bboxH : H;
+  const plateW = Math.max(maxW, maxD) + S.maleMm * 2;
+
+  const options: FoldBreakdownOption[] = [
+    {
+      mode: 'l-wrapper',
+      label: '2-Part — 2× L-Wrapper (1 fold ea)',
+      fitsSheet: Boolean(lChain) && fitsSheetDimensions(lW, lH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 2,
+      blankWidthMm: lW,
+      blankHeightMm: lH,
+      reason: lChain ? `2× L-fold blanks (${lW}×${lH})` : 'Steep taper overlap — use 4-part',
+    },
+    {
+      mode: 'u-fold',
+      label: '2-Part — U-Fold + Cover (U+1)',
+      fitsSheet: Boolean(uChain) && fitsSheetDimensions(uW, uH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 2,
+      totalBendsPerJoint: 2,
+      blankWidthMm: uW,
+      blankHeightMm: uH,
+      reason: uChain ? `3-wall U-wrap (${uW}×${uH}) + flat cover` : 'Steep taper overlap',
+    },
+    {
+      mode: 'three-piece',
+      label: '3-Part — L-Wrap + 2 Plates (1 fold)',
+      fitsSheet: Boolean(lChain) && fitsSheetDimensions(lW, lH, settings),
+      piecesPerJoint: 3,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 1,
+      blankWidthMm: lW,
+      blankHeightMm: lH,
+      reason: lChain ? `1× L-fold (${lW}×${lH}) + 2 panels` : 'Steep taper overlap',
+    },
+    {
+      mode: 'four-piece',
+      label: '4-Part — 4 Tapered Panels (0 folds)',
+      fitsSheet: fitsSheetDimensions(plateW, H, settings),
+      piecesPerJoint: 4,
+      bendsPerPiece: 0,
+      totalBendsPerJoint: 0,
+      blankWidthMm: plateW,
+      blankHeightMm: H,
+      reason: `4 individual panels (max ${plateW} mm)`,
+    },
+    {
+      mode: 'full-wrap',
+      label: '1-Part — Full 4-Side Wrap (3 folds)',
+      fitsSheet: Boolean(fullChain) && fitsSheetDimensions(fullW, fullH, settings),
+      piecesPerJoint: 1,
+      bendsPerPiece: 3,
+      totalBendsPerJoint: 3,
+      blankWidthMm: fullW,
+      blankHeightMm: fullH,
+      reason: fullChain ? `Single 4-wall blank (${fullW}×${fullH})` : 'Steep taper overlap',
+    },
+  ];
+
+  const requested = item.foldLayoutMode ?? 'auto';
+  let selectedMode: Exclude<FoldLayoutMode, 'auto'>;
+  if (requested !== 'auto') {
+    const reqOpt = options.find((o) => o.mode === requested);
+    if (requested === 'four-piece' || (reqOpt && reqOpt.reason !== 'Steep taper overlap' && reqOpt.reason !== 'Steep taper overlap — use 4-part')) {
+      selectedMode = requested;
+    } else {
+      selectedMode = 'four-piece';
+    }
+  } else {
+    const autoOrder: Exclude<FoldLayoutMode, 'auto'>[] = [
+      'l-wrapper',
+      'u-fold',
+      'three-piece',
+      'four-piece',
+    ];
+    selectedMode =
+      autoOrder.find((m) => options.find((o) => o.mode === m && o.fitsSheet)) ??
+      'four-piece';
+  }
+
+  const chosen = options.find((o) => o.mode === selectedMode) ?? options[3];
+  const summaryLabel = `${Math.round(chosen.blankWidthMm)}×${Math.round(chosen.blankHeightMm)} · ${
+    selectedMode === 'full-wrap'
+      ? '1-Part Wrap (3 folds)'
+      : selectedMode === 'u-fold'
+        ? '2-Part U+1 (2 folds)'
+        : selectedMode === 'l-wrapper'
+          ? '2-Part 2×L (1+1 folds)'
+          : selectedMode === 'three-piece'
+            ? '3-Part L+2 (1 fold)'
+            : '4-Part Panels (0 folds)'
+  }`;
+
+  return { selectedMode, options, summaryLabel };
+}
+
 function unfoldAlignedRectReducer(
   item: DuctItem,
   settings: FabricationSettings,
@@ -1262,6 +1753,169 @@ function unfoldAlignedRectReducer(
   const b2R = b2L + W2;
   const b1T = b1B + D1;
   const b2T = b2B + D2;
+
+  const v0: Vec3[] = [
+    [b1L, b1B, 0],
+    [b1R, b1B, 0],
+    [b1R, b1T, 0],
+    [b1L, b1T, 0],
+  ];
+  const v1: Vec3[] = [
+    [b2L, b2B, L],
+    [b2R, b2B, L],
+    [b2R, b2T, L],
+    [b2L, b2T, L],
+  ];
+
+  const analysis = getReducerFoldAnalysis(item, settings, defaultEccentric);
+
+  if (analysis.selectedMode === 'full-wrap') {
+    const chain = buildFoldedReducerChain([0, 1, 2, 3], v0, v1, F, S.maleMm, S.femaleMm);
+    if (chain) {
+      return [
+        buildPart(item, settings, {
+          partSuffix: 'red-full',
+          partName: `Reducer Full Wrap (${W1}×${D1}→${W2}×${D2})`,
+          foldCount: 3,
+          foldTypeLabel: `${alignLabel} · 1-Part Full Wrap (3 folds)`,
+          outerContour: chain.outer,
+          netContour: chain.net,
+          bendLines: chain.bendLines,
+          dimensions: chain.dimensions,
+          quantityPerFitting: 1,
+        }),
+      ];
+    }
+  } else if (analysis.selectedMode === 'u-fold') {
+    const uChain = buildFoldedReducerChain([3, 0, 1], v0, v1, F, S.femaleMm, S.femaleMm);
+    if (uChain) {
+      const slantTop = Number(Math.hypot(L, b2T - b1T).toFixed(1));
+      const top = buildTrapezoidPanel(b1L, b1R, b2L, b2R, slantTop, F, S.maleMm, S.maleMm);
+      return [
+        buildPart(item, settings, {
+          partSuffix: 'red-u',
+          partName: `Reducer U-Wrap (3 Faces · 2 Folds)`,
+          foldCount: 2,
+          foldTypeLabel: `${alignLabel} · 2-Part U-Fold (2 folds)`,
+          outerContour: uChain.outer,
+          netContour: uChain.net,
+          bendLines: uChain.bendLines,
+          dimensions: uChain.dimensions,
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'red-lid',
+          partName: `Reducer Top Cover Panel (${W1}→${W2})`,
+          foldCount: 0,
+          foldTypeLabel: 'Flat Closing Panel (0 folds)',
+          outerContour: top.outer,
+          netContour: top.net,
+          bendLines: top.bendLines,
+          dimensions: [
+            { id: 'rt-w1', p1: { x: b1L, y: 0 }, p2: { x: b1R, y: 0 }, label: `W1 ${W1}`, offset: -26 },
+          ],
+          quantityPerFitting: 1,
+        }),
+      ];
+    }
+  } else if (analysis.selectedMode === 'l-wrapper') {
+    const l1 = buildFoldedReducerChain([0, 1], v0, v1, F, S.maleMm, S.femaleMm);
+    const l2 = buildFoldedReducerChain([2, 3], v0, v1, F, S.maleMm, S.femaleMm);
+    if (l1 && l2) {
+      const samePair =
+        Math.abs(l1.bboxW - l2.bboxW) < 1.5 &&
+        Math.abs(l1.bboxH - l2.bboxH) < 1.5 &&
+        b1L === (Math.max(W1, W2) - W1) / 2 &&
+        b1B === (Math.max(D1, D2) - D1) / 2;
+      if (samePair) {
+        return [
+          buildPart(item, settings, {
+            partSuffix: 'red-l-pair',
+            partName: `Reducer L-Wrapper (${W1}+${D1}→${W2}+${D2})`,
+            foldCount: 1,
+            foldTypeLabel: `${alignLabel} · 2-Part 2×L (1 fold ea)`,
+            outerContour: l1.outer,
+            netContour: l1.net,
+            bendLines: l1.bendLines,
+            dimensions: l1.dimensions,
+            quantityPerFitting: 2,
+          }),
+        ];
+      }
+      return [
+        buildPart(item, settings, {
+          partSuffix: 'red-l1',
+          partName: `Reducer L-Wrap Bottom+Right`,
+          foldCount: 1,
+          foldTypeLabel: `${alignLabel} · L-Fold Half (1 fold)`,
+          outerContour: l1.outer,
+          netContour: l1.net,
+          bendLines: l1.bendLines,
+          dimensions: l1.dimensions,
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'red-l2',
+          partName: `Reducer L-Wrap Top+Left`,
+          foldCount: 1,
+          foldTypeLabel: `${alignLabel} · L-Fold Half (1 fold)`,
+          outerContour: l2.outer,
+          netContour: l2.net,
+          bendLines: l2.bendLines,
+          dimensions: l2.dimensions,
+          quantityPerFitting: 1,
+        }),
+      ];
+    }
+  } else if (analysis.selectedMode === 'three-piece') {
+    // Prefer folding [3, 0] (Left + Bottom) if either side is flat, else [0, 1] (Bottom + Right)
+    const lChain = buildFoldedReducerChain([3, 0], v0, v1, F, S.maleMm, S.femaleMm);
+    if (lChain) {
+      const slantTop = Number(Math.hypot(L, b2T - b1T).toFixed(1));
+      const slantRight = Number(Math.hypot(L, b2R - b1R).toFixed(1));
+      const top = buildTrapezoidPanel(b1L, b1R, b2L, b2R, slantTop, F, S.maleMm, S.maleMm);
+      const right = buildTrapezoidPanel(b1B, b1T, b2B, b2T, slantRight, F, S.femaleMm, S.femaleMm);
+      return [
+        buildPart(item, settings, {
+          partSuffix: 'red-3p-l',
+          partName: `Reducer L-Fold (Left+Bottom)`,
+          foldCount: 1,
+          foldTypeLabel: `${alignLabel} · 3-Part L-Wrap (1 fold)`,
+          outerContour: lChain.outer,
+          netContour: lChain.net,
+          bendLines: lChain.bendLines,
+          dimensions: lChain.dimensions,
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'red-3p-top',
+          partName: `Reducer Top Panel (${W1}→${W2})`,
+          foldCount: 0,
+          foldTypeLabel: 'Flat Tapered Panel (0 folds)',
+          outerContour: top.outer,
+          netContour: top.net,
+          bendLines: top.bendLines,
+          dimensions: [
+            { id: 'rt-w1', p1: { x: b1L, y: 0 }, p2: { x: b1R, y: 0 }, label: `W1 ${W1}`, offset: -26 },
+          ],
+          quantityPerFitting: 1,
+        }),
+        buildPart(item, settings, {
+          partSuffix: 'red-3p-right',
+          partName: `Reducer Right Side (${D1}→${D2})`,
+          foldCount: 0,
+          foldTypeLabel: 'Flat Tapered Side (0 folds)',
+          outerContour: right.outer,
+          netContour: right.net,
+          bendLines: right.bendLines,
+          dimensions: [
+            { id: 'rr-d1', p1: { x: b1B, y: 0 }, p2: { x: b1T, y: 0 }, label: `D1 ${D1}`, offset: -26 },
+          ],
+          quantityPerFitting: 1,
+        }),
+      ];
+    }
+  }
 
   const slantBot = Number(Math.hypot(L, b2B - b1B).toFixed(1));
   const slantTop = Number(Math.hypot(L, b2T - b1T).toFixed(1));
@@ -1409,14 +2063,15 @@ function unfoldEccentricReducer(item: DuctItem, settings: FabricationSettings): 
  */
 function unfoldOffset(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
   const isVert = item.offsetDirection === 'vertical';
-  const cheekSpan1 = Math.max(50, isVert ? item.depth1 : item.width1);
-  const cheekSpan2 = Math.max(50, isVert ? (item.depth2 || item.depth1) : (item.width2 || item.width1));
-  const wrapWidth = Math.max(50, isVert ? item.width1 : item.depth1);
-  const L = Math.max(100, item.lengthOrRadius || 500);
-  const alphaDeg = Math.min(60, Math.max(5, item.angle || settings.fittingDefaults?.offsetAngleDeg || 28));
-  const alphaRad = (alphaDeg * Math.PI) / 180;
-  const shiftY = Number((L * Math.tan(alphaRad)).toFixed(1));
+  const cheekSpan1 = Math.max(25, isVert ? item.depth1 : item.width1);
+  const cheekSpan2 = Math.max(25, isVert ? (item.depth2 || item.depth1) : (item.width2 || item.width1));
+  const wrapWidth = Math.max(25, isVert ? item.width1 : item.depth1);
+  const L = Math.max(50, item.lengthOrRadius || 500);
+  const shiftY = Number(
+    resolveOffsetDimensionMm(item, settings.fittingDefaults?.offsetDefaultMm ?? 250).toFixed(1)
+  );
   const slantLen = Number(Math.hypot(L, shiftY).toFixed(1));
+  const alphaDeg = Number(((Math.atan2(shiftY, L) * 180) / Math.PI).toFixed(1));
 
   const F = getFlangeAllowanceMm(item.flangeType, settings);
   const S = getLockProfile(settings.seamType, settings);
@@ -1452,9 +2107,9 @@ function unfoldOffset(item: DuctItem, settings: FabricationSettings): FlatPatter
 
   const cheekPart = buildPart(item, settings, {
     partSuffix: 'off-cheek',
-    partName: `${isVert ? 'V-Offset' : 'H-Offset'} Cheek (Shift ${Math.round(shiftY)} mm)`,
+    partName: `${isVert ? 'V-Offset' : 'H-Offset'} Cheek (Offset ${Math.round(shiftY)} mm)`,
     foldCount: 0,
-    foldTypeLabel: `${isVert ? 'Vertical' : 'Horizontal'} Offset Cheek`,
+    foldTypeLabel: `${isVert ? 'Vertical' : 'Horizontal'} Offset (${Math.round(shiftY)} mm)`,
     outerContour: outerCheek,
     netContour: netCheek,
     bendLines: [
@@ -1464,7 +2119,7 @@ function unfoldOffset(item: DuctItem, settings: FabricationSettings): FlatPatter
       { id: 'off-s-top', p1: { x: baseCollar, y: cheekSpan1 }, p2: { x: baseCollar + L, y: shiftY + cheekSpan2 }, kind: 'seam' },
     ],
     dimensions: [
-      { id: 'off-len', p1: { x: baseCollar, y: -tab }, p2: { x: baseCollar + L, y: -tab }, label: `L ${L} · ${alphaDeg}° (Shift ${shiftY})`, offset: -28 },
+      { id: 'off-len', p1: { x: baseCollar, y: -tab }, p2: { x: baseCollar + L, y: -tab }, label: `L ${L} · OFF ${Math.round(shiftY)} mm (${alphaDeg}°)` , offset: -28 },
       { id: 'off-w1', p1: { x: -F, y: 0 }, p2: { x: -F, y: cheekSpan1 }, label: `${isVert ? 'D1' : 'W1'} ${cheekSpan1}`, offset: -30 },
     ],
     quantityPerFitting: 2,
@@ -1474,9 +2129,9 @@ function unfoldOffset(item: DuctItem, settings: FabricationSettings): FlatPatter
   const { outer: wOut, net: wNet } = makeNotchedRectContour(wrapWidth, netWrapLen, S.femaleMm, S.femaleMm, F, F);
   const wrapPart = buildPart(item, settings, {
     partSuffix: 'off-wrap',
-    partName: `Offset Wrapper (±${alphaDeg}° Bends)`,
+    partName: `Offset Wrapper (Offset ${Math.round(shiftY)} mm)`,
     foldCount: 2,
-    foldTypeLabel: `2 Brake Bends (±${alphaDeg}°)`,
+    foldTypeLabel: `2 Brake Bends (±${alphaDeg}°)` ,
     outerContour: wOut,
     netContour: wNet,
     bendLines: [
@@ -1496,8 +2151,106 @@ function unfoldOffset(item: DuctItem, settings: FabricationSettings): FlatPatter
 }
 
 /**
- * 8. Branch / Shoe / Collar -> 4-side collar wrapper with angled shoe bevel & clinch tabs on trunk end
+ * 8. Branch / Shoe / Collar -> Supports 2-Part / 3-Part / 4-Part / 1-Part single-piece fold selection
  */
+export function getBranchShoeFoldAnalysis(
+  item: DuctItem,
+  settings: FabricationSettings
+): {
+  selectedMode: Exclude<FoldLayoutMode, 'auto'>;
+  options: FoldBreakdownOption[];
+  summaryLabel: string;
+} {
+  const W = Math.max(50, item.width1);
+  const D = Math.max(50, item.depth1);
+  const L = Math.max(100, item.lengthOrRadius || 220);
+  const tapDeg = Math.min(90, Math.max(30, item.angle || 45));
+  const F = getFlangeAllowanceMm(item.flangeType, settings);
+  const S = getLockProfile(settings.seamType, settings);
+  const clinch = 25;
+  const shoeExtra = tapDeg < 85 ? Math.min(W * 0.45, Math.round((D / Math.tan((tapDeg * Math.PI) / 180)) * 0.35)) : 0;
+  const maxH = clinch + L + shoeExtra + F;
+
+  const fullW = S.maleMm + 2 * W + 2 * D + S.femaleMm;
+  const uMain = Math.min(W + 2 * D, 2 * W + D);
+  const uW = S.femaleMm * 2 + uMain;
+  const lW = S.maleMm + W + D + S.femaleMm;
+  const plateW = S.maleMm * 2 + Math.max(W, D);
+
+  const options: FoldBreakdownOption[] = [
+    {
+      mode: 'l-wrapper',
+      label: '2-Part — 2× L-Wrapper (1 fold ea)',
+      fitsSheet: fitsSheetDimensions(lW, maxH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 2,
+      blankWidthMm: lW,
+      blankHeightMm: maxH,
+      reason: `2× L-collar ${lW}×${maxH} mm`,
+    },
+    {
+      mode: 'u-fold',
+      label: '2-Part — U-Fold + Cover (U+1)',
+      fitsSheet: fitsSheetDimensions(uW, maxH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 2,
+      totalBendsPerJoint: 2,
+      blankWidthMm: uW,
+      blankHeightMm: maxH,
+      reason: `U-collar ${uW} mm + flat lid`,
+    },
+    {
+      mode: 'three-piece',
+      label: '3-Part — L-Wrap + 2 Plates (1 fold)',
+      fitsSheet: fitsSheetDimensions(lW, maxH, settings),
+      piecesPerJoint: 3,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 1,
+      blankWidthMm: lW,
+      blankHeightMm: maxH,
+      reason: `1× L-collar + 2 flat cheeks`,
+    },
+    {
+      mode: 'four-piece',
+      label: '4-Part — 4 Flat Sides (0 folds)',
+      fitsSheet: fitsSheetDimensions(plateW, maxH, settings),
+      piecesPerJoint: 4,
+      bendsPerPiece: 0,
+      totalBendsPerJoint: 0,
+      blankWidthMm: plateW,
+      blankHeightMm: maxH,
+      reason: `4 individual sides (max ${plateW} mm)`,
+    },
+    {
+      mode: 'full-wrap',
+      label: '1-Part — Shoe Full Wrap (3 folds)',
+      fitsSheet: fitsSheetDimensions(fullW, maxH, settings),
+      piecesPerJoint: 1,
+      bendsPerPiece: 3,
+      totalBendsPerJoint: 3,
+      blankWidthMm: fullW,
+      blankHeightMm: maxH,
+      reason: `Single wrap ${fullW}×${maxH} mm`,
+    },
+  ];
+
+  const req = item.foldLayoutMode ?? 'auto';
+  const selectedMode: Exclude<FoldLayoutMode, 'auto'> =
+    req !== 'auto'
+      ? req
+      : (['l-wrapper', 'u-fold', 'three-piece', 'four-piece'] as Exclude<FoldLayoutMode, 'auto'>[]).find((m) =>
+          options.find((o) => o.mode === m && o.fitsSheet)
+        ) ?? 'four-piece';
+
+  const chosen = options.find((o) => o.mode === selectedMode) ?? options[0];
+  return {
+    selectedMode,
+    options,
+    summaryLabel: `${Math.round(chosen.blankWidthMm)}×${Math.round(chosen.blankHeightMm)} · ${selectedMode}`,
+  };
+}
+
 function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPatternPart[] {
   const W = Math.max(50, item.width1);
   const D = Math.max(50, item.depth1);
@@ -1508,14 +2261,10 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
   const clinch = 25; // trunk attachment flange tab
   const shoeExtra = tapDeg < 85 ? Math.min(W * 0.45, Math.round(D / Math.tan((tapDeg * Math.PI) / 180) * 0.35)) : 0;
 
-  // Full wrap if fits sheet, otherwise 2 L-wrappers
-  const fullW = S.maleMm + 2 * W + 2 * D + S.femaleMm;
-  const maxH = clinch + L + shoeExtra + F;
-  const useFullWrap = fitsSheetDimensions(fullW, maxH, settings);
+  const { selectedMode } = getBranchShoeFoldAnalysis(item, settings);
 
-  if (useFullWrap) {
+  if (selectedMode === 'full-wrap') {
     const netW = 2 * W + 2 * D;
-    // Bottom edge dips at heel for 45 deg shoe bevel
     const y0 = 0;
     const yBevel = shoeExtra;
     const totalW = S.maleMm + netW + S.femaleMm;
@@ -1555,9 +2304,9 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
     return [
       buildPart(item, settings, {
         partSuffix: 'shoe-wrap',
-        partName: `Shoe Collar Wrap (${W}×${D} · ${tapDeg}°)`,
+        partName: `Shoe Collar Wrap (${W}×${D} · ${tapDeg}°)` ,
         foldCount: 3,
-        foldTypeLabel: `Shoe Full Wrap (3 folds · ${tapDeg}°)`,
+        foldTypeLabel: `1-Part Full Wrap (3 folds · ${tapDeg}°)` ,
         outerContour: outer,
         netContour: net,
         bendLines,
@@ -1570,7 +2319,124 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
     ];
   }
 
-  // Fallback 2× L-Wrapper
+  if (selectedMode === 'u-fold') {
+    const useWidthBase = W + 2 * D <= 2 * W + D;
+    const uPanels = useWidthBase ? [D, W, D] : [W, D, W];
+    const lidPanel = useWidthBase ? W : D;
+    const uNetW = uPanels.reduce((a, b) => a + b, 0);
+    const { outer: uOut, net: uNet } = makeNotchedRectContour(uNetW, L, S.femaleMm, S.femaleMm, clinch, F);
+    const { outer: lOut, net: lNet } = makeNotchedRectContour(lidPanel, L, S.maleMm, S.maleMm, clinch, F);
+    return [
+      buildPart(item, settings, {
+        partSuffix: 'shoe-u',
+        partName: `Shoe Collar U-Wrap (${uPanels.join('+')})`,
+        foldCount: 2,
+        foldTypeLabel: `2-Part U-Fold (2 folds · ${tapDeg}°)` ,
+        outerContour: uOut,
+        netContour: uNet,
+        bendLines: [
+          { id: 'bsu-b1', p1: { x: S.femaleMm + uPanels[0], y: 0 }, p2: { x: S.femaleMm + uPanels[0], y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'bsu-b2', p1: { x: S.femaleMm + uPanels[0] + uPanels[1], y: 0 }, p2: { x: S.femaleMm + uPanels[0] + uPanels[1], y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'bsu-c', p1: { x: S.femaleMm, y: clinch }, p2: { x: S.femaleMm + uNetW, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+        ],
+        dimensions: [
+          { id: 'bsu-w', p1: { x: 0, y: clinch + L + F }, p2: { x: S.femaleMm * 2 + uNetW, y: clinch + L + F }, label: `U-BLANK ${S.femaleMm * 2 + uNetW}`, offset: 36 },
+        ],
+        quantityPerFitting: 1,
+      }),
+      buildPart(item, settings, {
+        partSuffix: 'shoe-lid',
+        partName: `Shoe Collar Cover (${lidPanel})`,
+        foldCount: 0,
+        foldTypeLabel: 'Flat Cover Lid (0 folds)',
+        outerContour: lOut,
+        netContour: lNet,
+        bendLines: [
+          { id: 'bsl-c2', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + lidPanel, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+        ],
+        dimensions: [
+          { id: 'bsl-lw', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm * 2 + lidPanel, y: clinch + L + F }, label: `LID ${S.maleMm * 2 + lidPanel}`, offset: 36 },
+        ],
+        quantityPerFitting: 1,
+      }),
+    ];
+  }
+
+  if (selectedMode === 'three-piece') {
+    const netW = W + D;
+    const { outer: lOut, net: lNet } = makeNotchedRectContour(netW, L, S.maleMm, S.femaleMm, clinch, F);
+    const { outer: wOut, net: wNet } = makeNotchedRectContour(W, L, S.maleMm, S.maleMm, clinch, F);
+    const { outer: dOut, net: dNet } = makeNotchedRectContour(D, L, S.femaleMm, S.femaleMm, clinch, F);
+    return [
+      buildPart(item, settings, {
+        partSuffix: 'shoe-3p-l',
+        partName: `Shoe L-Wrapper (${W}+${D})`,
+        foldCount: 1,
+        foldTypeLabel: '3-Part L-Wrapper (1 fold)',
+        outerContour: lOut,
+        netContour: lNet,
+        bendLines: [
+          { id: 'bs3-b', p1: { x: S.maleMm + W, y: 0 }, p2: { x: S.maleMm + W, y: clinch + L + F }, kind: 'bend', label: '90°', angleDeg: 90 },
+          { id: 'bs3-c', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + netW, y: clinch }, kind: 'flange', label: `SHOE +${clinch}` },
+        ],
+        dimensions: [{ id: 'bs3-w', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm + netW + S.femaleMm, y: clinch + L + F }, label: `L-BLANK ${S.maleMm + netW + S.femaleMm}`, offset: 36 }],
+        quantityPerFitting: 1,
+      }),
+      buildPart(item, settings, {
+        partSuffix: 'shoe-3p-pw',
+        partName: `Shoe Side Plate (W${W})`,
+        foldCount: 0,
+        foldTypeLabel: 'Flat Plate (0 folds)',
+        outerContour: wOut,
+        netContour: wNet,
+        bendLines: [{ id: 'bs3-cw', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + W, y: clinch }, kind: 'flange' }],
+        dimensions: [{ id: 'bs3-ww', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm * 2 + W, y: clinch + L + F }, label: `W ${W}`, offset: 36 }],
+        quantityPerFitting: 1,
+      }),
+      buildPart(item, settings, {
+        partSuffix: 'shoe-3p-pd',
+        partName: `Shoe Side Plate (D${D})`,
+        foldCount: 0,
+        foldTypeLabel: 'Flat Plate (0 folds)',
+        outerContour: dOut,
+        netContour: dNet,
+        bendLines: [{ id: 'bs3-cd', p1: { x: S.femaleMm, y: clinch }, p2: { x: S.femaleMm + D, y: clinch }, kind: 'flange' }],
+        dimensions: [{ id: 'bs3-wd', p1: { x: 0, y: clinch + L + F }, p2: { x: S.femaleMm * 2 + D, y: clinch + L + F }, label: `D ${D}`, offset: 36 }],
+        quantityPerFitting: 1,
+      }),
+    ];
+  }
+
+  if (selectedMode === 'four-piece') {
+    const { outer: wOut, net: wNet } = makeNotchedRectContour(W, L, S.maleMm, S.maleMm, clinch, F);
+    const { outer: dOut, net: dNet } = makeNotchedRectContour(D, L, S.femaleMm, S.femaleMm, clinch, F);
+    return [
+      buildPart(item, settings, {
+        partSuffix: 'shoe-4p-w',
+        partName: `Shoe Top/Bottom Plate (W${W})`,
+        foldCount: 0,
+        foldTypeLabel: '4-Part Flat Plate (0 folds)',
+        outerContour: wOut,
+        netContour: wNet,
+        bendLines: [{ id: 'bs4-cw', p1: { x: S.maleMm, y: clinch }, p2: { x: S.maleMm + W, y: clinch }, kind: 'flange' }],
+        dimensions: [{ id: 'bs4-ww', p1: { x: 0, y: clinch + L + F }, p2: { x: S.maleMm * 2 + W, y: clinch + L + F }, label: `W ${W}`, offset: 36 }],
+        quantityPerFitting: 2,
+      }),
+      buildPart(item, settings, {
+        partSuffix: 'shoe-4p-d',
+        partName: `Shoe Side Plate (D${D})`,
+        foldCount: 0,
+        foldTypeLabel: '4-Part Flat Plate (0 folds)',
+        outerContour: dOut,
+        netContour: dNet,
+        bendLines: [{ id: 'bs4-cd', p1: { x: S.femaleMm, y: clinch }, p2: { x: S.femaleMm + D, y: clinch }, kind: 'flange' }],
+        dimensions: [{ id: 'bs4-wd', p1: { x: 0, y: clinch + L + F }, p2: { x: S.femaleMm * 2 + D, y: clinch + L + F }, label: `D ${D}`, offset: 36 }],
+        quantityPerFitting: 2,
+      }),
+    ];
+  }
+
+  // Default 2× L-Wrapper (2 parts)
   const netW = W + D;
   const { outer, net } = makeNotchedRectContour(netW, L, S.maleMm, S.femaleMm, clinch, F);
   return [
@@ -1578,7 +2444,7 @@ function unfoldBranchShoe(item: DuctItem, settings: FabricationSettings): FlatPa
       partSuffix: 'shoe-l',
       partName: `Shoe Collar Half (${W}+${D})`,
       foldCount: 1,
-      foldTypeLabel: 'Shoe L-Wrapper (1 fold)',
+      foldTypeLabel: '2-Part L-Wrapper (1 fold)',
       outerContour: outer,
       netContour: net,
       bendLines: [
@@ -2253,6 +3119,103 @@ function unfoldCustomDxf(item: DuctItem, settings: FabricationSettings): FlatPat
   ];
 }
 
+export function getFilterBoxFoldAnalysis(
+  item: DuctItem,
+  settings: FabricationSettings
+): {
+  selectedMode: Exclude<FoldLayoutMode, 'auto'>;
+  options: FoldBreakdownOption[];
+  summaryLabel: string;
+} {
+  const specs = item.custom_specs ?? {};
+  const W = Math.max(150, item.width1 || 600);
+  const D = Math.max(150, item.depth1 || 400);
+  const L = Math.max(200, Number(specs.box_length_mm) || item.lengthOrRadius || 600);
+  const boxW = Math.max(W + 60, 220);
+  const boxD = Math.max(D + 60, 220);
+  const F = getFlangeAllowanceMm(item.flangeType, settings);
+  const S = getLockProfile(settings.seamType, settings);
+
+  const fullW = S.maleMm + 2 * (boxW + boxD) + S.femaleMm;
+  const uW = S.femaleMm * 2 + boxW + boxD * 2;
+  const lW = S.maleMm + boxW + boxD + S.femaleMm;
+  const plateW = S.maleMm * 2 + Math.max(boxW, boxD);
+  const blankH = L + F * 2;
+
+  const options: FoldBreakdownOption[] = [
+    {
+      mode: 'l-wrapper',
+      label: '2-Part — 2× L-Wrapper (1 fold ea)',
+      fitsSheet: fitsSheetDimensions(lW, blankH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 2,
+      blankWidthMm: lW,
+      blankHeightMm: blankH,
+      reason: `2× L-shell (${lW}×${blankH} mm)`,
+    },
+    {
+      mode: 'u-fold',
+      label: '2-Part — U-Fold + Cover (U+1)',
+      fitsSheet: fitsSheetDimensions(uW, blankH, settings),
+      piecesPerJoint: 2,
+      bendsPerPiece: 2,
+      totalBendsPerJoint: 2,
+      blankWidthMm: uW,
+      blankHeightMm: blankH,
+      reason: `3-wall U-shell (${uW}×${blankH}) + flat wall`,
+    },
+    {
+      mode: 'three-piece',
+      label: '3-Part — L-Wrap + 2 Plates (1 fold)',
+      fitsSheet: fitsSheetDimensions(lW, blankH, settings),
+      piecesPerJoint: 3,
+      bendsPerPiece: 1,
+      totalBendsPerJoint: 1,
+      blankWidthMm: lW,
+      blankHeightMm: blankH,
+      reason: `1× L-shell (${lW}×${blankH}) + 2 flat walls`,
+    },
+    {
+      mode: 'four-piece',
+      label: '4-Part — 4 Flat Walls (0 folds)',
+      fitsSheet: fitsSheetDimensions(plateW, blankH, settings),
+      piecesPerJoint: 4,
+      bendsPerPiece: 0,
+      totalBendsPerJoint: 0,
+      blankWidthMm: plateW,
+      blankHeightMm: blankH,
+      reason: `4 loose walls (max ${plateW} mm)`,
+    },
+    {
+      mode: 'full-wrap',
+      label: '1-Part — 4-Wall Box Wrap (3 folds)',
+      fitsSheet: fitsSheetDimensions(fullW, blankH, settings),
+      piecesPerJoint: 1,
+      bendsPerPiece: 3,
+      totalBendsPerJoint: 3,
+      blankWidthMm: fullW,
+      blankHeightMm: blankH,
+      reason: `Single 4-wall shell (${fullW}×${blankH})`,
+    },
+  ];
+
+  const req = item.foldLayoutMode ?? 'auto';
+  const selectedMode: Exclude<FoldLayoutMode, 'auto'> =
+    req !== 'auto'
+      ? req
+      : (['l-wrapper', 'u-fold', 'three-piece', 'four-piece'] as Exclude<FoldLayoutMode, 'auto'>[]).find((m) =>
+          options.find((o) => o.mode === m && o.fitsSheet)
+        ) ?? 'four-piece';
+
+  const chosen = options.find((o) => o.mode === selectedMode) ?? options[0];
+  return {
+    selectedMode,
+    options,
+    summaryLabel: `${Math.round(chosen.blankWidthMm)}×${Math.round(chosen.blankHeightMm)} · ${selectedMode}`,
+  };
+}
+
 /**
  * Specialized Item Library flat-pattern unfolding with cutouts, holes, blades, plain hood tops, and VAV boxes
  */
@@ -2713,7 +3676,7 @@ function unfoldLibraryItem(
     return parts;
   }
 
-  // 3. Filter Box (BOX-FLT) -> Casing with Service Door Cutout & Latch Holes + Access Door + Filter Holding Rails
+  // 3. Filter Box (BOX-FLT) -> Fold-Connected Casing with Service Door Cutout & Latch Holes + Access Door + Filter Holding Rails
   if (libId === 'lib-box-flt' || specs.stages !== undefined) {
     const W = Math.max(150, item.width1 || 600);
     const D = Math.max(150, item.depth1 || 400);
@@ -2722,16 +3685,9 @@ function unfoldLibraryItem(
     const boxD = Math.max(D + 60, 220);
     const accessSide = String(specs.access_side ?? 'Right');
 
-    const topBot = makeNotchedRectContour(boxW, L, S.maleMm, S.femaleMm, F, F);
     const bottomDoorCutW = Math.max(120, boxW - 100);
     const sideDoorCutW = Math.max(120, boxD - 80);
     const doorCutLen = Math.max(120, L - 110);
-
-    const sideWallPlain = makeNotchedRectContour(boxD, L, S.maleMm, S.femaleMm, F, F);
-    const accessCutoutHole =
-      accessSide === 'Bottom'
-        ? makeRectHole(S.maleMm + (boxW - bottomDoorCutW) * 0.5, F + (L - doorCutLen) * 0.5, bottomDoorCutW, doorCutLen)
-        : makeRectHole(S.maleMm + (boxD - sideDoorCutW) * 0.5, F + (L - doorCutLen) * 0.5, sideDoorCutW, doorCutLen);
 
     const doorPanelSpan = accessSide === 'Bottom' ? boxW - 20 : boxD - 20;
     const doorCoverLen = Math.max(140, L - 50);
@@ -2752,82 +3708,250 @@ function unfoldLibraryItem(
       makeCircleHole(railLen - 25, 42.5, 6, 10),
     ];
 
-    const parts: FlatPatternPart[] = [
-      buildPart(item, settings, {
-        partSuffix: 'fbox-tb',
-        partName:
-          accessSide === 'Bottom'
-            ? `Filter Box Top & Access Bottom (${boxW}×${L})`
-            : `Filter Box Top/Bottom (${boxW}×${L})`,
-        foldCount: 2,
-        foldTypeLabel: accessSide === 'Bottom' ? 'Housing + Bottom Door Cutout' : 'Housing Panel',
-        outerContour: topBot.outer,
-        netContour: topBot.net,
-        innerHoles: accessSide === 'Bottom' ? [accessCutoutHole] : undefined,
-        bendLines: [],
-        dimensions: [{ id: 'fb-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxW + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxW}×${L} mm`, offset: 36 }],
-        quantityPerFitting: accessSide === 'Bottom' ? 1 : 2,
-      }),
+    interface BoxWallDef {
+      width: number;
+      label: string;
+      localHoles: Point2D[][];
+    }
+
+    const accessWallSideHoles: Point2D[][] = [
+      makeRectHole((boxD - sideDoorCutW) * 0.5, (L - doorCutLen) * 0.5, sideDoorCutW, doorCutLen),
+      makeCircleHole(18, 28, 7, 12),
+      makeCircleHole(boxD - 18, 28, 7, 12),
+      makeCircleHole(18, L - 28, 7, 12),
+      makeCircleHole(boxD - 18, L - 28, 7, 12),
+    ];
+    const accessBottomHoles: Point2D[][] = [
+      makeRectHole((boxW - bottomDoorCutW) * 0.5, (L - doorCutLen) * 0.5, bottomDoorCutW, doorCutLen),
+      makeCircleHole(22, 28, 7, 12),
+      makeCircleHole(boxW - 22, 28, 7, 12),
+      makeCircleHole(22, L - 28, 7, 12),
+      makeCircleHole(boxW - 22, L - 28, 7, 12),
     ];
 
-    if (accessSide === 'Bottom') {
+    const walls: BoxWallDef[] =
+      accessSide === 'Bottom'
+        ? [
+            { width: boxW, label: 'Bottom Access', localHoles: accessBottomHoles },
+            { width: boxD, label: 'Right Wall', localHoles: [] },
+            { width: boxW, label: 'Top', localHoles: [] },
+            { width: boxD, label: 'Left Wall', localHoles: [] },
+          ]
+        : [
+            { width: boxW, label: 'Top', localHoles: [] },
+            { width: boxD, label: `${accessSide} Access`, localHoles: accessWallSideHoles },
+            { width: boxW, label: 'Bottom', localHoles: [] },
+            { width: boxD, label: 'Back Wall', localHoles: [] },
+          ];
+
+    const { selectedMode: boxFoldMode } = getFilterBoxFoldAnalysis(item, settings);
+
+    const makeBoxShellPart = (
+      suffix: string,
+      title: string,
+      slice: BoxWallDef[],
+      seamL: number,
+      seamR: number,
+      qtyMult: number,
+      foldLabel: string
+    ): FlatPatternPart => {
+      const netW = slice.reduce((a, w) => a + w.width, 0);
+      const { outer, net } = makeNotchedRectContour(netW, L, seamL, seamR, F, F);
+      const holes: Point2D[][] = [];
+      const bendLines: BendLine[] = [];
+      let cursorX = seamL;
+      slice.forEach((wall, idx) => {
+        for (const h of wall.localHoles) {
+          holes.push(h.map((pt) => ({ x: pt.x + cursorX, y: pt.y + F })));
+        }
+        if (idx < slice.length - 1) {
+          const bendX = cursorX + wall.width;
+          bendLines.push({
+            id: `${suffix}-b-${idx}`,
+            p1: { x: bendX, y: 0 },
+            p2: { x: bendX, y: L + F * 2 },
+            kind: 'bend',
+            label: '90°',
+            angleDeg: 90,
+          });
+        }
+        cursorX += wall.width;
+      });
+      if (seamL > 0) {
+        bendLines.push({ id: `${suffix}-sl`, p1: { x: seamL, y: F }, p2: { x: seamL, y: F + L }, kind: 'seam' });
+      }
+      if (seamR > 0) {
+        bendLines.push({ id: `${suffix}-sr`, p1: { x: seamL + netW, y: F }, p2: { x: seamL + netW, y: F + L }, kind: 'seam' });
+      }
+      return buildPart(item, settings, {
+        partSuffix: suffix,
+        partName: title,
+        foldCount: Math.max(0, slice.length - 1),
+        foldTypeLabel: foldLabel,
+        outerContour: outer,
+        netContour: net,
+        innerHoles: holes.length > 0 ? holes : undefined,
+        bendLines,
+        dimensions: [
+          {
+            id: `${suffix}-dim`,
+            p1: { x: 0, y: L + F * 2 },
+            p2: { x: seamL + netW + seamR, y: L + F * 2 },
+            label: `${netW}×${L} mm`,
+            offset: 36,
+          },
+        ],
+        quantityPerFitting: qtyMult,
+      });
+    };
+
+    const parts: FlatPatternPart[] = [];
+    if (boxFoldMode === 'full-wrap') {
       parts.push(
-        buildPart(item, settings, {
-          partSuffix: 'fbox-top-plain',
-          partName: `Filter Box Top Plain Panel (${boxW}×${L})`,
-          foldCount: 0,
-          foldTypeLabel: 'Plain Top Panel',
-          outerContour: topBot.outer,
-          netContour: topBot.net,
-          bendLines: [],
-          dimensions: [{ id: 'fbt-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxW + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxW}×${L} mm`, offset: 36 }],
-          quantityPerFitting: 1,
-        }),
-        buildPart(item, settings, {
-          partSuffix: 'fbox-sides',
-          partName: `Filter Box Side Walls (${boxD}×${L})`,
-          foldCount: 0,
-          foldTypeLabel: 'Side Housing',
-          outerContour: sideWallPlain.outer,
-          netContour: sideWallPlain.net,
-          bendLines: [],
-          dimensions: [{ id: 'fs-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} mm`, offset: 36 }],
-          quantityPerFitting: 2,
-        })
+        makeBoxShellPart(
+          'fbox-full',
+          `Filter Box 4-Wall Wrap (${boxW}×${boxD}×${L} · ${accessSide} Cutout)`,
+          walls,
+          S.maleMm,
+          S.femaleMm,
+          1,
+          '1-Part 4-Wall Wrap (3 folds)'
+        )
+      );
+    } else if (boxFoldMode === 'u-fold') {
+      parts.push(
+        makeBoxShellPart(
+          'fbox-u',
+          `Filter Box U-Wrap (${boxW}+${boxD}+${boxW})`,
+          [walls[0], walls[1], walls[2]],
+          S.femaleMm,
+          S.femaleMm,
+          1,
+          '2-Part U-Fold (2 folds)'
+        ),
+        makeBoxShellPart(
+          'fbox-lid',
+          `Filter Box Closing Wall (${boxD}×${L})`,
+          [walls[3]],
+          S.maleMm,
+          S.maleMm,
+          1,
+          '2-Part Flat Cover (0 folds)'
+        )
+      );
+    } else if (boxFoldMode === 'l-wrapper') {
+      parts.push(
+        makeBoxShellPart(
+          'fbox-l-access',
+          `Filter Box L-Wrap + ${accessSide} Cutout (${boxW}+${boxD})`,
+          [walls[0], walls[1]],
+          S.maleMm,
+          S.femaleMm,
+          1,
+          '2-Part L-Wrap (1 fold)'
+        ),
+        makeBoxShellPart(
+          'fbox-l-back',
+          `Filter Box L-Wrap Back (${boxW}+${boxD})`,
+          [walls[2], walls[3]],
+          S.maleMm,
+          S.femaleMm,
+          1,
+          '2-Part L-Wrap (1 fold)'
+        )
+      );
+    } else if (boxFoldMode === 'three-piece') {
+      parts.push(
+        makeBoxShellPart(
+          'fbox-3p-l',
+          `Filter Box L-Wrap + ${accessSide} Cutout (${boxW}+${boxD})`,
+          [walls[0], walls[1]],
+          S.maleMm,
+          S.femaleMm,
+          1,
+          '3-Part L-Wrap (1 fold)'
+        ),
+        makeBoxShellPart(
+          'fbox-3p-w',
+          `Filter Box Plain Panel (${boxW}×${L})`,
+          [walls[2]],
+          S.maleMm,
+          S.maleMm,
+          1,
+          '3-Part Flat Panel (0 folds)'
+        ),
+        makeBoxShellPart(
+          'fbox-3p-d',
+          `Filter Box Plain Wall (${boxD}×${L})`,
+          [walls[3]],
+          S.femaleMm,
+          S.femaleMm,
+          1,
+          '3-Part Flat Wall (0 folds)'
+        )
       );
     } else {
-      const accessWallHoles: Point2D[][] = [
-        accessCutoutHole,
-        makeCircleHole(S.maleMm + 18, F + 28, 7, 12),
-        makeCircleHole(S.maleMm + boxD - 18, F + 28, 7, 12),
-        makeCircleHole(S.maleMm + 18, F + L - 28, 7, 12),
-        makeCircleHole(S.maleMm + boxD - 18, F + L - 28, 7, 12),
-      ];
-      parts.push(
-        buildPart(item, settings, {
-          partSuffix: 'fbox-access-wall',
-          partName: `Access Side Wall (${accessSide} · Door Cutout + Latch Holes)`,
-          foldCount: 0,
-          foldTypeLabel: 'Cutout Wall + 4 Latch Holes',
-          outerContour: sideWallPlain.outer,
-          netContour: sideWallPlain.net,
-          innerHoles: accessWallHoles,
-          bendLines: [],
-          dimensions: [{ id: 'faw-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} (CUTOUT)`, offset: 36 }],
-          quantityPerFitting: 1,
-        }),
-        buildPart(item, settings, {
-          partSuffix: 'fbox-back-wall',
-          partName: `Opposite Side Wall (${boxD}×${L})`,
-          foldCount: 0,
-          foldTypeLabel: 'Solid Side Wall',
-          outerContour: sideWallPlain.outer,
-          netContour: sideWallPlain.net,
-          bendLines: [],
-          dimensions: [{ id: 'fbw-w', p1: { x: 0, y: L + F * 2 }, p2: { x: boxD + S.maleMm + S.femaleMm, y: L + F * 2 }, label: `${boxD}×${L} mm`, offset: 36 }],
-          quantityPerFitting: 1,
-        })
-      );
+      if (accessSide === 'Bottom') {
+        parts.push(
+          makeBoxShellPart(
+            'fbox-4p-bot',
+            `Filter Box Bottom Access (${boxW}×${L})`,
+            [walls[0]],
+            S.maleMm,
+            S.femaleMm,
+            1,
+            '4-Part Cutout Wall (0 folds)'
+          ),
+          makeBoxShellPart(
+            'fbox-4p-top',
+            `Filter Box Top Panel (${boxW}×${L})`,
+            [walls[2]],
+            S.maleMm,
+            S.femaleMm,
+            1,
+            '4-Part Flat Panel (0 folds)'
+          ),
+          makeBoxShellPart(
+            'fbox-4p-sides',
+            `Filter Box Side Walls (${boxD}×${L})`,
+            [walls[1]],
+            S.maleMm,
+            S.femaleMm,
+            2,
+            '4-Part Flat Walls (0 folds)'
+          )
+        );
+      } else {
+        parts.push(
+          makeBoxShellPart(
+            'fbox-4p-tb',
+            `Filter Box Top/Bottom (${boxW}×${L})`,
+            [walls[0]],
+            S.maleMm,
+            S.femaleMm,
+            2,
+            '4-Part Flat Panel (0 folds)'
+          ),
+          makeBoxShellPart(
+            'fbox-4p-access',
+            `Access Side Wall (${accessSide} · Door Cutout + Latch Holes)`,
+            [walls[1]],
+            S.maleMm,
+            S.femaleMm,
+            1,
+            '4-Part Cutout Wall (0 folds)'
+          ),
+          makeBoxShellPart(
+            'fbox-4p-back',
+            `Opposite Side Wall (${boxD}×${L})`,
+            [walls[3]],
+            S.maleMm,
+            S.femaleMm,
+            1,
+            '4-Part Solid Wall (0 folds)'
+          )
+        );
+      }
     }
 
     parts.push(
@@ -3423,6 +4547,21 @@ export function summarizeDuctItem(
 
   if (!item.lib_id && ft === 'Straight Duct') {
     const analysis = getStraightDuctFoldAnalysis(item, settings);
+    foldSummaryLabel = analysis.summaryLabel;
+    activeFoldMode = analysis.selectedMode;
+    foldOptions = analysis.options;
+  } else if (!item.lib_id && (ft === 'Concentric Reducer' || ft === 'Eccentric Reducer')) {
+    const analysis = getReducerFoldAnalysis(item, settings, ft === 'Eccentric Reducer');
+    foldSummaryLabel = analysis.summaryLabel;
+    activeFoldMode = analysis.selectedMode;
+    foldOptions = analysis.options;
+  } else if (!item.lib_id && ft === 'Branch / Shoe') {
+    const analysis = getBranchShoeFoldAnalysis(item, settings);
+    foldSummaryLabel = analysis.summaryLabel;
+    activeFoldMode = analysis.selectedMode;
+    foldOptions = analysis.options;
+  } else if (item.lib_id === 'lib-box-flt' || item.custom_specs?.stages !== undefined) {
+    const analysis = getFilterBoxFoldAnalysis(item, settings);
     foldSummaryLabel = analysis.summaryLabel;
     activeFoldMode = analysis.selectedMode;
     foldOptions = analysis.options;

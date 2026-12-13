@@ -15,6 +15,7 @@ export type FoldLayoutMode =
   | 'full-wrap'
   | 'u-fold'
   | 'l-wrapper'
+  | 'three-piece'
   | 'four-piece';
 
 export type ReducerAlignment =
@@ -91,6 +92,7 @@ export interface FittingGeometryDefaults {
   elbowThroatRadiusMm: number;
   endCapHemMm: number;
   offsetAngleDeg: number;
+  offsetDefaultMm?: number;
   cornerNotchMm: number;
   cncFeedRateMmMin: number;
   cncPierceDelaySec: number;
@@ -202,6 +204,7 @@ export interface DuctItem {
   depth2: number;
   lengthOrRadius: number;
   angle: number;
+  offsetMm?: number;
   flangeType: FlangeType;
   gauge: GaugeType;
   quantity: number;
@@ -319,6 +322,7 @@ export interface ManualPlacementEntry {
 export interface ManualNestLayout {
   partsSignature: string;
   placements: ManualPlacementEntry[];
+  removedInstanceIds?: string[];
 }
 
 export interface TakeoffMarker {

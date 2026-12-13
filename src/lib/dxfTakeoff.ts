@@ -391,11 +391,16 @@ export function extractDxfTakeoffLocally(
       fittingType === 'Square Elbow' ||
       fittingType === 'Round Elbow'
         ? parsedAngle || 90
-        : fittingType === 'Offset'
-          ? parsedAngle || 30
-          : fittingType === 'Branch / Shoe' || fittingType === 'Round Tee / Lateral'
-            ? parsedAngle || 45
-            : 0;
+        : fittingType === 'Branch / Shoe' || fittingType === 'Round Tee / Lateral'
+          ? parsedAngle || 45
+          : 0;
+    const offsetMm =
+      fittingType === 'Offset'
+        ? Math.min(
+            5000,
+            Math.round(lengthOrRadius * Math.tan(((parsedAngle || 30) * Math.PI) / 180))
+          )
+        : undefined;
 
     if (fittingType === 'Round Straight' || fittingType === 'Round Elbow' || fittingType === 'Round End Cap') {
       d1 = w1;
@@ -418,6 +423,7 @@ export function extractDxfTakeoffLocally(
       depth2: d2,
       lengthOrRadius,
       angle,
+      offsetMm,
       quantity: qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1,
       confidence: lenMatch || radMatch || fittingType !== 'Straight Duct' ? 'High' : 'Medium',
       notes: `Offline DXF annotation: "${raw}"`,

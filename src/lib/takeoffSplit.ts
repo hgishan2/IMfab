@@ -12,6 +12,7 @@ export interface ExtractedTakeoffRow {
   depth2: number;
   lengthOrRadius: number;
   angle: number;
+  offsetMm?: number;
   quantity: number;
   confidence: 'High' | 'Medium' | 'Low';
   notes: string;
@@ -113,7 +114,11 @@ export function expandTakeoffRowsToDuctItems(
         width2: w2,
         depth2: d2,
         lengthOrRadius: piece.lengthMm,
-        angle: Math.round(row.angle || 0),
+        angle: validFitting === 'Offset' ? 0 : Math.round(row.angle || 0),
+        offsetMm:
+          validFitting === 'Offset'
+            ? (row.offsetMm ?? settings.fittingDefaults?.offsetDefaultMm ?? 250)
+            : row.offsetMm,
         flangeType: settings.defaultFlangeType,
         gauge: settings.defaultGauge,
         quantity: piece.quantity,

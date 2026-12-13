@@ -12,6 +12,7 @@ import {
   getFlangeAllowanceMm,
   getGaugeSpec,
   getLockProfile,
+  resolveOffsetDimensionMm,
 } from './constants';
 import {
   SEED_ITEM_LIBRARY,
@@ -451,7 +452,7 @@ export function generateBomCSV(
     'W2 (mm)',
     'D2 (mm)',
     'Length / Radius (mm)',
-    'Angle (deg)',
+    'Angle (deg) / Offset (mm)',
     'Flange Type',
     'Flange Allowance (mm)',
     'Seam Type',
@@ -494,7 +495,9 @@ export function generateBomCSV(
       item.width2,
       item.depth2,
       item.lengthOrRadius,
-      item.angle,
+      item.fittingType === 'Offset'
+        ? `${resolveOffsetDimensionMm(item, settings.fittingDefaults?.offsetDefaultMm ?? 250)} mm`
+        : item.angle,
       `"${item.flangeType}"`,
       flangeMm,
       `"${settings.seamType}"`,

@@ -1594,6 +1594,201 @@ export function validateSheetPartPlacements(
 }
 
 /**
+ * Checks whether a part placed at (x, y, rotDeg) stays inside sheet margins
+ * and maintains at least kerfMm clearance without overlapping any other part on the sheet.
+ */
+export function isInstancePlacementValid(
+  sheet: NestedSheet,
+  part: FlatPatternPart,
+  instanceId: string,
+  x: number,
+  y: number,
+  rotDeg: number,
+  marginMm: number,
+  kerfMm: number
+): { valid: boolean; reason?: 'bounds' | 'overlap'; width: number; height: number } {
+  const margin = Math.max(0, marginMm);
+  const kerf = Math.max(0, kerfMm);
+  const kerfSq = Math.max(0, kerf * kerf - 0.05);
+  const variant = buildShapeVariant(part, rotDeg);
+
+  if (
+    x < margin - 0.05 ||
+    y < margin - 0.05 ||
+    x + variant.w > sheet.sheetLengthMm - margin + 0.05 ||
+    y + variant.h > sheet.sheetWidthMm - margin + 0.05
+  ) {
+    return { valid: false, reason: 'bounds', width: variant.w, height: variant.h };
+  }
+
+  const candAabb: AABB = {
+    minX: x,
+    minY: y,
+    maxX: x + variant.w,
+    maxY: y + variant.h,
+  };
+
+  for (let i = 0; i < sheet.parts.length; i++) {
+    const otherInst = sheet.parts[i];
+    if (otherInst.instanceId === instanceId) continue;
+    const otherVariant = buildShapeVariant(otherInst.part, otherInst.rotationDeg);
+    const placedOther: PlacedPolygon = {
+      aabb: {
+        minX: otherInst.x,
+        minY: otherInst.y,
+        maxX: otherInst.x + otherInst.placedWidth,
+        maxY: otherInst.y + otherInst.placedHeight,
+      },
+      poly: otherInst.transformedContour,
+      edgeAabbs: otherVariant.edgeAabbs,
+      variant: otherVariant,
+      dx: otherInst.x,
+      dy: otherInst.y,
+      instance: otherInst,
+    };
+
+    const clear = variantHasClearanceAgainstPlaced(
+      variant,
+      x,
+      y,
+      candAabb,
+      placedOther,
+      kerf,
+      kerfSq
+    );
+    if (!clear) {
+      return { valid: false, reason: 'overlap', width: variant.w, height: variant.h };
+    }
+  }
+
+  return { valid: true, width: variant.w, height: variant.h };
+}
+
+/**
+ * Finds the first (or closest) non-overlapping, margin-compliant placement on a target sheet.
+ */
+export function findFirstValidSpotOnSheet(
+  targetSheet: NestedSheet,
+  part: FlatPatternPart,
+  instanceId: string,
+  preferredRotDeg: number,
+  marginMm: number,
+  kerfMm: number,
+  options?: {
+    preferredAnchor?: { x: number; y: number };
+    allowFallbackRotations?: boolean;
+    maxOffsetFromAnchor?: number;
+  }
+): { x: number; y: number; rotationDeg: number } | null {
+  const margin = Math.max(0, marginMm);
+  const kerf = Math.max(0, kerfMm);
+  const kerfSq = Math.max(0, kerf * kerf - 0.05);
+  const bedX = targetSheet.sheetLengthMm;
+  const bedY = targetSheet.sheetWidthMm;
+
+  const builtPlaced: PlacedPolygon[] = [];
+  for (let i = 0; i < targetSheet.parts.length; i++) {
+    const inst = targetSheet.parts[i];
+    if (inst.instanceId === instanceId) continue;
+    const v = buildShapeVariant(inst.part, inst.rotationDeg);
+    builtPlaced.push({
+      aabb: {
+        minX: inst.x,
+        minY: inst.y,
+        maxX: inst.x + inst.placedWidth,
+        maxY: inst.y + inst.placedHeight,
+      },
+      poly: inst.transformedContour,
+      edgeAabbs: v.edgeAabbs,
+      variant: v,
+      dx: inst.x,
+      dy: inst.y,
+      instance: inst,
+    });
+  }
+
+  const rotCandidates: number[] = [Number((((preferredRotDeg % 360) + 360) % 360).toFixed(1))];
+  if (options?.allowFallbackRotations !== false) {
+    for (const r of [0, 90, 180, 270]) {
+      if (!rotCandidates.some((c) => Math.abs(c - r) < 0.1)) {
+        rotCandidates.push(r);
+      }
+    }
+  }
+
+  for (const rot of rotCandidates) {
+    const variant = buildShapeVariant(part, rot);
+    const maxAllowedX = bedX - margin - variant.w;
+    const maxAllowedY = bedY - margin - variant.h;
+    if (maxAllowedX < margin - 0.05 || maxAllowedY < margin - 0.05) {
+      continue;
+    }
+
+    const candidates: Point2D[] = [];
+    if (options?.preferredAnchor) {
+      const clampedX = Number(
+        Math.max(margin, Math.min(maxAllowedX, options.preferredAnchor.x)).toFixed(1)
+      );
+      const clampedY = Number(
+        Math.max(margin, Math.min(maxAllowedY, options.preferredAnchor.y)).toFixed(1)
+      );
+      candidates.push({ x: clampedX, y: clampedY });
+    }
+
+    const skylinePts = generateCandidatesForSheet(
+      builtPlaced,
+      variant,
+      margin,
+      kerf,
+      bedX,
+      bedY,
+      'left-bottom'
+    );
+    for (const p of skylinePts) {
+      candidates.push(p);
+    }
+
+    // Coarse grid fallback so irregular pockets are still discovered
+    const stepX = Math.max(25, Math.floor((maxAllowedX - margin) / 14) || 25);
+    const stepY = Math.max(25, Math.floor((maxAllowedY - margin) / 10) || 25);
+    for (let gy = margin; gy <= maxAllowedY + 0.01; gy += stepY) {
+      for (let gx = margin; gx <= maxAllowedX + 0.01; gx += stepX) {
+        candidates.push({
+          x: Number(Math.min(maxAllowedX, gx).toFixed(1)),
+          y: Number(Math.min(maxAllowedY, gy).toFixed(1)),
+        });
+      }
+    }
+
+    let validCandidates = candidates.filter((pt) =>
+      fitsInBin(variant, pt.x, pt.y, builtPlaced, kerf, kerfSq)
+    );
+
+    if (options?.preferredAnchor && options.maxOffsetFromAnchor !== undefined) {
+      const anchor = options.preferredAnchor;
+      const maxDist = options.maxOffsetFromAnchor;
+      validCandidates = validCandidates
+        .filter((pt) => Math.hypot(pt.x - anchor.x, pt.y - anchor.y) <= maxDist)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - anchor.x, a.y - anchor.y) -
+            Math.hypot(b.x - anchor.x, b.y - anchor.y)
+        );
+    }
+
+    if (validCandidates.length > 0) {
+      return {
+        x: validCandidates[0].x,
+        y: validCandidates[0].y,
+        rotationDeg: rot,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
  * Recomputes per-sheet and global utilization, scrap %, weight, and savings metrics
  * from an arbitrary (e.g., manually edited) NestedSheet[] layout
  */
@@ -1703,7 +1898,8 @@ export function recomputeNestingFromSheets(
 
 export function extractManualNestLayout(
   sheets: NestedSheet[],
-  partsSignature: string
+  partsSignature: string,
+  removedInstanceIds: string[] = []
 ) {
   const placements = sheets.flatMap((sh) =>
     sh.parts.map((inst) => ({
@@ -1715,7 +1911,12 @@ export function extractManualNestLayout(
       rotationDeg: inst.rotationDeg,
     }))
   );
-  return { partsSignature, placements };
+  const uniqueRemoved = Array.from(new Set(removedInstanceIds));
+  return {
+    partsSignature,
+    placements,
+    removedInstanceIds: uniqueRemoved.length > 0 ? uniqueRemoved : undefined,
+  };
 }
 
 export function applyManualNestLayout(
@@ -1730,12 +1931,13 @@ export function applyManualNestLayout(
       y: number;
       rotationDeg: number;
     }[];
+    removedInstanceIds?: string[];
   } | null | undefined,
   currentSignature: string,
   settings: FabricationSettings
-): { result: NestingResult; isManualActive: boolean } {
+): { result: NestingResult; isManualActive: boolean; removedParts: NestedPartInstance[] } {
   if (!manualLayout || manualLayout.partsSignature !== currentSignature) {
-    return { result: autoResult, isManualActive: false };
+    return { result: autoResult, isManualActive: false, removedParts: [] };
   }
 
   const byInstanceId = new Map<string, NestedPartInstance>();
@@ -1745,16 +1947,40 @@ export function applyManualNestLayout(
     }
   }
 
-  if (byInstanceId.size === 0 || manualLayout.placements.length !== byInstanceId.size) {
-    return { result: autoResult, isManualActive: false };
+  const removedIds = Array.from(new Set(manualLayout.removedInstanceIds ?? []));
+  const removedSet = new Set(removedIds);
+
+  if (byInstanceId.size === 0) {
+    return { result: autoResult, isManualActive: false, removedParts: [] };
+  }
+
+  // Validate 1-to-1 coverage: placed + removed must equal every unfolded part instance
+  const seenIds = new Set<string>();
+  for (const pl of manualLayout.placements) {
+    if (!byInstanceId.has(pl.instanceId) || removedSet.has(pl.instanceId) || seenIds.has(pl.instanceId)) {
+      return { result: autoResult, isManualActive: false, removedParts: [] };
+    }
+    seenIds.add(pl.instanceId);
+  }
+  for (const remId of removedSet) {
+    if (!byInstanceId.has(remId) || seenIds.has(remId)) {
+      return { result: autoResult, isManualActive: false, removedParts: [] };
+    }
+    seenIds.add(remId);
+  }
+  if (seenIds.size !== byInstanceId.size) {
+    return { result: autoResult, isManualActive: false, removedParts: [] };
+  }
+
+  const removedParts: NestedPartInstance[] = [];
+  for (const remId of removedIds) {
+    const inst = byInstanceId.get(remId);
+    if (inst) removedParts.push(inst);
   }
 
   const sheetBuckets = new Map<number, { gauge: GaugeType | 'MIXED'; parts: NestedPartInstance[] }>();
   for (const pl of manualLayout.placements) {
-    const src = byInstanceId.get(pl.instanceId);
-    if (!src) {
-      return { result: autoResult, isManualActive: false };
-    }
+    const src = byInstanceId.get(pl.instanceId)!;
     const transformed = transformPlacedInstance(
       src.part,
       src.instanceId,
@@ -1794,8 +2020,26 @@ export function applyManualNestLayout(
     };
   });
 
+  if (rebuiltSheets.length === 0 && oversized.length > 0) {
+    rebuiltSheets.push({
+      sheetIndex: 1,
+      sheetId: `SH-01-${settings.defaultGauge}`,
+      gauge: settings.defaultGauge,
+      sheetWidthMm: bedY,
+      sheetLengthMm: bedX,
+      parts: [],
+      usedAreaMm2: 0,
+      grossSheetAreaMm2,
+      utilizationPct: 0,
+      scrapPct: 100,
+      totalWeightKg: 0,
+      oversizedParts: oversized,
+    });
+  }
+
   return {
     result: recomputeNestingFromSheets(rebuiltSheets, settings, autoResult),
     isManualActive: true,
+    removedParts,
   };
 }
