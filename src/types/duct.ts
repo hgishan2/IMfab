@@ -160,8 +160,19 @@ export interface FittingGeometryDefaults {
 
 export type RotationMode = '0_180' | '0_90_180_270';
 
+export interface ManufacturerBrandingConfig {
+  name: string;
+  logoDataUrl?: string;
+  showNameOnQrSticker: boolean;
+  showLogoOnQrSticker: boolean;
+  includeNameInEngraving: boolean;
+  includeLogoMarkInEngraving: boolean;
+}
+
 export interface FabricationSettings {
   projectName: string;
+  clientName?: string;
+  projectDescription?: string;
   maxDuctLengthMm: number;
   standardLengthsMm: number[];
   defaultFlangeType: FlangeType;
@@ -182,6 +193,7 @@ export interface FabricationSettings {
   flangeCollarSlit?: FlangeCollarSlitConfig;
   quotationDefaults?: QuotationDefaultsConfig;
   workspaceLayout?: WorkspaceLayoutConfig;
+  manufacturer?: ManufacturerBrandingConfig;
 }
 
 export interface CustomDuctSnapshot {

@@ -96,6 +96,10 @@ export function normalizeSettings(
       ...DEFAULT_SETTINGS.workspaceLayout!,
       ...(raw.workspaceLayout ?? {}),
     },
+    manufacturer: {
+      ...DEFAULT_SETTINGS.manufacturer!,
+      ...(raw.manufacturer ?? {}),
+    },
   };
 }
 

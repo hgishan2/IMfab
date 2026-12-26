@@ -8,6 +8,7 @@ import {
   FlangeProfile,
   GaugeSpec,
   LockProfile,
+  ManufacturerBrandingConfig,
   QuotationConfig,
   QuotationDefaultsConfig,
   SheetStockPreset,
@@ -690,8 +691,18 @@ export const KERF_PRESETS = [
   { label: 'Std Plasma (3.0 mm)', kerfMm: 3.0 },
 ];
 
+export const DEFAULT_MANUFACTURER_BRANDING: ManufacturerBrandingConfig = {
+  name: 'IMfab',
+  showNameOnQrSticker: true,
+  showLogoOnQrSticker: true,
+  includeNameInEngraving: true,
+  includeLogoMarkInEngraving: true,
+};
+
 export const DEFAULT_SETTINGS: FabricationSettings = {
   projectName: 'North Wing HVAC Riser — Level 03',
+  clientName: 'Apex Mechanical Contractors',
+  projectDescription: 'Level 03 main supply & return ductwork takeoff',
   maxDuctLengthMm: 1200,
   standardLengthsMm: [1200, 1500, 2400],
   defaultFlangeType: 'TDC/TDF',
@@ -712,6 +723,7 @@ export const DEFAULT_SETTINGS: FabricationSettings = {
   flangeCollarSlit: DEFAULT_FLANGE_COLLAR_SLIT,
   quotationDefaults: DEFAULT_QUOTATION_DEFAULTS,
   workspaceLayout: DEFAULT_WORKSPACE_LAYOUT,
+  manufacturer: DEFAULT_MANUFACTURER_BRANDING,
 };
 
 export function getFlangeAllowanceMm(

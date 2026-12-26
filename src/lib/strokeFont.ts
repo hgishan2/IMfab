@@ -119,7 +119,37 @@ const GLYPHS: Record<string, [number, number][][]> = {
     [[0.18, 0.22], [0.82, 0.78]],
     [[0.82, 0.22], [0.18, 0.78]],
   ],
+  '&': [
+    [[0.95, 0], [0.18, 0.68], [0.18, 0.88], [0.38, 1], [0.64, 1], [0.78, 0.86], [0.78, 0.7], [0.05, 0.28], [0.05, 0.12], [0.25, 0], [0.62, 0], [0.95, 0.34]],
+  ],
+  ',': [[[0.55, 0.12], [0.46, 0.12], [0.46, 0.04], [0.55, 0.04], [0.36, -0.14]]],
+  "'": [[[0.5, 0.98], [0.46, 0.72]]],
+  '!': [
+    [[0.5, 1], [0.5, 0.28]],
+    [[0.46, 0.02], [0.54, 0.02], [0.54, 0.1], [0.46, 0.1], [0.46, 0.02]],
+  ],
+  '*': [
+    [[0.5, 0.2], [0.5, 0.8]],
+    [[0.22, 0.34], [0.78, 0.66]],
+    [[0.78, 0.34], [0.22, 0.66]],
+  ],
+  '=': [
+    [[0.15, 0.64], [0.85, 0.64]],
+    [[0.15, 0.36], [0.85, 0.36]],
+  ],
+  '@': [
+    [[0.72, 0.32], [0.55, 0.26], [0.36, 0.32], [0.32, 0.5], [0.42, 0.68], [0.64, 0.68], [0.74, 0.5], [0.72, 0.24], [0.88, 0.22], [0.96, 0.44], [0.92, 0.78], [0.68, 0.98], [0.32, 0.98], [0.06, 0.74], [0.06, 0.26], [0.32, 0.02], [0.78, 0.02]],
+  ],
 };
+
+/**
+ * Single-stroke geometric duct emblem mark (normalized [0,1]x[0,1]) for CNC laser engraving.
+ */
+const MANUFACTURER_LOGO_STROKES: [number, number][][] = [
+  [[0.18, 0.04], [0.82, 0.04], [0.96, 0.18], [0.96, 0.82], [0.82, 0.96], [0.18, 0.96], [0.04, 0.82], [0.04, 0.18], [0.18, 0.04]],
+  [[0.22, 0.22], [0.78, 0.78]],
+  [[0.22, 0.78], [0.78, 0.22]],
+];
 
 function sanitizeEngraveText(raw: string): string {
   return raw
@@ -179,6 +209,9 @@ export interface EngraveOptions {
   maxTextHeightMm?: number;
   minTextHeightMm?: number;
   rotationDeg?: number;
+  manufacturerName?: string;
+  includeManufacturerName?: boolean;
+  includeManufacturerLogo?: boolean;
 }
 
 /**
@@ -207,24 +240,62 @@ export function buildPartEngravePolylines(
   }
 
   const mark = buildPartMarkLines(inst.part, inst.placedWidth, inst.placedHeight);
-  const rawLines =
-    usableH >= 52
+  const cleanMfgName = options?.includeManufacturerName
+    ? sanitizeEngraveText(options.manufacturerName ?? '')
+    : '';
+  const showMfgLogo = Boolean(options?.includeManufacturerLogo);
+  const hasMfgHeader = usableH >= 36 && (showMfgLogo || Boolean(cleanMfgName));
+
+  const coreRawLines =
+    usableH >= (hasMfgHeader ? 62 : 52)
       ? [mark.tagLine, mark.typeLine, mark.sizeLine]
       : usableH >= 32
         ? [mark.tagLine, `${mark.typeLine} ${mark.sizeLine}`]
         : [`${mark.tagLine} ${mark.sizeLine}`];
 
-  const linesText = rawLines.map(sanitizeEngraveText).filter(Boolean);
-  if (linesText.length === 0) {
+  type EngraveRow = {
+    text: string;
+    withLogoMark: boolean;
+  };
+
+  const rows: EngraveRow[] = [];
+  if (hasMfgHeader) {
+    rows.push({ text: cleanMfgName, withLogoMark: showMfgLogo });
+  }
+  for (const rl of coreRawLines) {
+    const clean = sanitizeEngraveText(rl);
+    if (clean) rows.push({ text: clean, withLogoMark: false });
+  }
+
+  const linesText = rows
+    .map((r) => (r.withLogoMark ? (r.text ? `[LOGO] ${r.text}` : '[LOGO]') : r.text))
+    .filter(Boolean);
+  if (rows.length === 0) {
     return { linesText: [], polylines: [], textHeightMm: 0 };
   }
 
   const charAdvance = 1.0; // relative to text height: 0.72 glyph + 0.28 spacing
   const glyphWidth = 0.72;
+  const logoFactor = 1.05;
+  const logoGapFactor = 0.45;
   const lineGap = 0.45;
-  const maxChars = Math.max(1, ...linesText.map((l) => l.length));
-  const totalWidthFactor = maxChars * charAdvance - (charAdvance - glyphWidth);
-  const totalHeightFactor = linesText.length + (linesText.length - 1) * lineGap;
+
+  const getRowWidthFactor = (row: EngraveRow): number => {
+    const textWFactor =
+      row.text.length > 0
+        ? row.text.length * charAdvance - (charAdvance - glyphWidth)
+        : 0;
+    if (row.withLogoMark && row.text.length > 0) {
+      return logoFactor + logoGapFactor + textWFactor;
+    }
+    if (row.withLogoMark) {
+      return logoFactor;
+    }
+    return textWFactor;
+  };
+
+  const totalWidthFactor = Math.max(1, ...rows.map(getRowWidthFactor));
+  const totalHeightFactor = rows.length + (rows.length - 1) * lineGap;
 
   const hByW = usableW / totalWidthFactor;
   const hByH = usableH / totalHeightFactor;
@@ -261,18 +332,33 @@ export function buildPartEngravePolylines(
   const stepX = charAdvance * textH;
   const gW = glyphWidth * textH;
 
-  linesText.forEach((line, lineIdx) => {
-    const lineW = (line.length * charAdvance - (charAdvance - glyphWidth)) * textH;
-    const startX = -lineW / 2;
+  rows.forEach((row, lineIdx) => {
+    const rowWidth = getRowWidthFactor(row) * textH;
+    const startX = -rowWidth / 2;
     // Y-down space: top line has negative ly, bottom line has positive ly
     const baseY = -totalBlockH / 2 + lineIdx * (1 + lineGap) * textH + textH;
 
-    for (let ci = 0; ci < line.length; ci++) {
-      const ch = line[ci];
+    let textStartX = startX;
+
+    if (row.withLogoMark) {
+      const logoSize = logoFactor * textH;
+      for (const stroke of MANUFACTURER_LOGO_STROKES) {
+        if (stroke.length < 2) continue;
+        polylines.push(
+          stroke.map(([sx, sy]) =>
+            transformLocal(startX + sx * logoSize, baseY - sy * textH)
+          )
+        );
+      }
+      textStartX = startX + (logoFactor + logoGapFactor) * textH;
+    }
+
+    for (let ci = 0; ci < row.text.length; ci++) {
+      const ch = row.text[ci];
       if (ch === ' ') continue;
       const strokes = GLYPHS[ch];
       if (!strokes) continue;
-      const gx0 = startX + ci * stepX;
+      const gx0 = textStartX + ci * stepX;
 
       for (const stroke of strokes) {
         if (stroke.length < 2) continue;

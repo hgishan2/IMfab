@@ -1429,10 +1429,33 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                   inst.placedWidth,
                   inst.placedHeight
                 );
+                const mfg = settings.manufacturer;
+                const engraveOn = settings.fittingDefaults?.cncIncludeLaserEngrave ?? true;
+                const mfgNameText =
+                  engraveOn && (mfg?.includeNameInEngraving ?? true)
+                    ? (mfg?.name || 'IMfab').trim().toUpperCase()
+                    : '';
+                const mfgLogoOn = engraveOn && (mfg?.includeLogoMarkInEngraving ?? true);
+                const showMfgLine = labelFit > 205 && (mfgLogoOn || Boolean(mfgNameText));
                 const showThreeLines = labelFit > 175;
                 const showTwoLines = labelFit > 125;
                 return (
                   <>
+                    {showMfgLine && (
+                      <text
+                        x={cx}
+                        y={cy - fontSize * 1.9}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fill="#f0abfc"
+                        fontSize={fontSize * 0.64}
+                        fontFamily="JetBrains Mono"
+                        fontWeight="700"
+                      >
+                        {mfgLogoOn ? '◆ ' : ''}
+                        {mfgNameText}
+                      </text>
+                    )}
                     {labelFit > 65 && (
                       <text
                         x={cx}

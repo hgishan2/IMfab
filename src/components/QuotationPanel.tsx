@@ -474,15 +474,30 @@ export const QuotationPanel: React.FC<QuotationPanelProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 print:border-0 rounded-lg p-6 print:p-0 space-y-6">
         {/* Formal Header */}
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div className="space-y-1">
-            <div className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              IMfab — Commercial Ductwork Quotation
-            </div>
-            <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Project: {settings.projectName}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Client: {quote.clientName} · {quote.clientContact}
+          <div className="flex items-start gap-3">
+            {settings.manufacturer?.logoDataUrl && (
+              <img
+                src={settings.manufacturer.logoDataUrl}
+                alt={settings.manufacturer?.name || 'Manufacturer Logo'}
+                className="h-11 max-w-32 object-contain shrink-0 rounded bg-white p-1 border border-slate-200 dark:border-slate-700"
+              />
+            )}
+            <div className="space-y-1">
+              <div className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                {settings.manufacturer?.name || 'IMfab'} — Commercial Ductwork Quotation
+              </div>
+              <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Project: {settings.projectName}
+              </div>
+              {settings.projectDescription && (
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {settings.projectDescription}
+                </div>
+              )}
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Client: {quote.clientName}
+                {quote.clientContact ? ` · ${quote.clientContact}` : ''}
+              </div>
             </div>
           </div>
 

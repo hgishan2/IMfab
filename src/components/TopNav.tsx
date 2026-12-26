@@ -114,12 +114,24 @@ export const TopNav: React.FC<TopNavProps> = ({
             <select
               aria-label="Active fabrication job"
               value={activeJobId}
+              title={(() => {
+                const active = jobs.find((j) => j.id === activeJobId);
+                if (!active) return 'Active fabrication job';
+                return [
+                  active.name,
+                  active.settings.clientName ? `Client: ${active.settings.clientName}` : '',
+                  active.settings.projectDescription || '',
+                ]
+                  .filter(Boolean)
+                  .join(' — ');
+              })()}
               onChange={(e) => onSelectJob(e.target.value)}
               className="max-w-36 sm:max-w-52 px-2 py-1 text-xs font-semibold rounded border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
             >
               {jobs.map((job) => (
                 <option key={job.id} value={job.id} className="bg-white dark:bg-slate-950">
                   {job.name}
+                  {job.settings.clientName ? ` (${job.settings.clientName})` : ''}
                 </option>
               ))}
             </select>

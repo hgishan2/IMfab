@@ -21,7 +21,25 @@ import {
   getReadinessLabel,
 } from './itemLibrary';
 import { summarizeDuctItem } from './unfolding';
-import { buildPartEngravePolylines, buildPartMarkLines } from './strokeFont';
+import {
+  EngraveOptions,
+  buildPartEngravePolylines,
+  buildPartMarkLines,
+} from './strokeFont';
+
+function resolveEngraveOptions(
+  settings?: FabricationSettings,
+  maxHOverride?: number
+): EngraveOptions {
+  const mfg = settings?.manufacturer;
+  return {
+    maxTextHeightMm:
+      maxHOverride ?? settings?.fittingDefaults?.cncEngraveTextHeightMm ?? 16,
+    manufacturerName: mfg?.name ?? 'IMfab',
+    includeManufacturerName: mfg?.includeNameInEngraving ?? true,
+    includeManufacturerLogo: mfg?.includeLogoMarkInEngraving ?? true,
+  };
+}
 
 function dxfLine(x1: number, y1: number, x2: number, y2: number, layer: string): string {
   return [
@@ -266,7 +284,7 @@ export function generatePartDXF(
         transformedCutSegments: part.cutSegments,
         transformedBendLines: part.bendLines,
       },
-      { maxTextHeightMm: settings?.fittingDefaults?.cncEngraveTextHeightMm ?? 16 }
+      resolveEngraveOptions(settings)
     );
     for (const poly of engrave.polylines) {
       for (let i = 0; i < poly.length - 1; i++) {
@@ -311,7 +329,10 @@ export function generateSheetDXF(
     );
 
     if (includeEngrave) {
-      const engrave = buildPartEngravePolylines(inst, { maxTextHeightMm: maxEngraveH });
+      const engrave = buildPartEngravePolylines(
+        inst,
+        resolveEngraveOptions(settings, maxEngraveH)
+      );
       for (const poly of engrave.polylines) {
         for (let i = 0; i < poly.length - 1; i++) {
           entities.push(dxfLine(poly[i].x, poly[i].y, poly[i + 1].x, poly[i + 1].y, 'ENGRAVE'));
@@ -518,7 +539,10 @@ export function generateSheetGCode(
     lines.push(`G00 Z${(cutHeight + 0.5).toFixed(3)} (ENGRAVE FOCUS HEIGHT)`);
     for (const inst of sheet.parts) {
       if (inst.transformedContour.length < 3) continue;
-      const engrave = buildPartEngravePolylines(inst, { maxTextHeightMm: engraveMaxH });
+      const engrave = buildPartEngravePolylines(
+        inst,
+        resolveEngraveOptions(options?.settings, engraveMaxH)
+      );
       if (engrave.polylines.length === 0) continue;
       lines.push(
         `(ENGRAVE: ${engrave.linesText.join(' / ')} | H=${engrave.textHeightMm}mm)`

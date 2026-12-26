@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { DuctItem, FabricationSettings, ItemLibraryEntry } from '../types/duct';
-import { getGaugeSpec, isRoundFittingType } from '../lib/constants';
+import {
+  DEFAULT_MANUFACTURER_BRANDING,
+  getGaugeSpec,
+  isRoundFittingType,
+} from '../lib/constants';
 import {
   SEED_ITEM_LIBRARY,
   formatCustomSpecsSummary,
@@ -35,6 +39,11 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
 }) => {
   const [granularity, setGranularity] = useState<'item' | 'blank'>('item');
   const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
+
+  const mfg = settings.manufacturer ?? DEFAULT_MANUFACTURER_BRANDING;
+  const showMfgLogo = mfg.showLogoOnQrSticker;
+  const showMfgName = mfg.showNameOnQrSticker && Boolean(mfg.name.trim());
+  const showMfgHeader = showMfgLogo || showMfgName;
 
   const stickers: StickerRecord[] = useMemo(() => {
     const out: StickerRecord[] = [];
@@ -72,7 +81,9 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
         for (let q = 1; q <= qty; q++) {
           const partId = `ITEM-${String(item.itemNo).padStart(2, '0')}-${q}/${qty}`;
           const payload = JSON.stringify({
+            mfg: showMfgName ? mfg.name.trim() : undefined,
             job: settings.projectName,
+            client: settings.clientName || undefined,
             id: partId,
             tag: item.tagSystem,
             type: fittingLabel,
@@ -101,7 +112,9 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
           for (let b = 1; b <= totalBlanks; b++) {
             const partId = `P${String(item.itemNo).padStart(2, '0')}-${p.partId.split('-').slice(-1)[0].toUpperCase()}-${b}/${totalBlanks}`;
             const payload = JSON.stringify({
+              mfg: showMfgName ? mfg.name.trim() : undefined,
               job: settings.projectName,
+              client: settings.clientName || undefined,
               id: partId,
               tag: item.tagSystem,
               part: p.partName,
@@ -127,7 +140,7 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
     }
 
     return out;
-  }, [items, settings, granularity, itemLibrary]);
+  }, [items, settings, granularity, itemLibrary, showMfgName, mfg.name]);
 
   useEffect(() => {
     let cancelled = false;
@@ -207,23 +220,63 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
               className="sticker-label bg-white text-slate-900 border border-dashed border-slate-400 print:border-slate-500 rounded-sm p-[3mm] flex items-center justify-between gap-[3mm] overflow-hidden shrink-0"
             >
               <div className="flex-1 min-w-0 h-full flex flex-col justify-between">
-                <div>
-                  <div className="text-[8.5pt] font-semibold text-slate-500 truncate">
+                <div className="min-w-0">
+                  {showMfgHeader && (
+                    <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 pb-[0.8mm] mb-[0.8mm]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {showMfgLogo &&
+                          (mfg.logoDataUrl ? (
+                            <img
+                              src={mfg.logoDataUrl}
+                              alt={mfg.name || 'Manufacturer Logo'}
+                              className="h-[4.6mm] max-w-[16mm] object-contain shrink-0"
+                            />
+                          ) : (
+                            <svg
+                              viewBox="0 0 24 24"
+                              className="w-[4.2mm] h-[4.2mm] shrink-0 text-slate-900"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <polygon points="5,2 19,2 22,5 22,19 19,22 5,22 2,19 2,5" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                              <line x1="6" y1="18" x2="18" y2="6" />
+                            </svg>
+                          ))}
+                        {showMfgName && (
+                          <span className="text-[8pt] font-extrabold tracking-tight uppercase text-slate-900 truncate">
+                            {mfg.name}
+                          </span>
+                        )}
+                      </div>
+                      {settings.clientName && (
+                        <span className="text-[6.8pt] font-medium text-slate-500 truncate max-w-[26mm] text-right">
+                          {settings.clientName}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="text-[8pt] font-semibold text-slate-600 truncate leading-tight">
                     {settings.projectName}
+                    {!showMfgHeader && settings.clientName ? ` · ${settings.clientName}` : ''}
                   </div>
                   <div className="flex items-baseline justify-between gap-2 mt-0.5">
-                    <span className="text-[11pt] font-bold font-mono tabular-nums text-slate-900">
+                    <span className="text-[10.5pt] font-bold font-mono tabular-nums text-slate-900 leading-tight">
                       {st.partId}
                     </span>
-                    <span className="text-[9pt] font-semibold text-blue-700 truncate">
+                    <span className="text-[8.5pt] font-semibold text-blue-700 truncate leading-tight">
                       {st.tagSystem}
                     </span>
                   </div>
-                  <div className="text-[9.5pt] font-semibold text-slate-800 truncate mt-0.5">
+                  <div className="text-[9pt] font-semibold text-slate-800 truncate mt-0.5 leading-tight">
                     {st.partLabel}
                   </div>
                   {st.readinessNote && (
-                    <div className="mt-0.5 inline-block max-w-full px-1 py-px rounded border border-amber-500/60 bg-amber-50 text-amber-800 text-[7pt] font-semibold uppercase tracking-wide truncate">
+                    <div className="mt-0.5 inline-block max-w-full px-1 py-px rounded border border-amber-500/60 bg-amber-50 text-amber-800 text-[6.8pt] font-semibold uppercase tracking-wide truncate">
                       {st.readinessNote}
                     </div>
                   )}

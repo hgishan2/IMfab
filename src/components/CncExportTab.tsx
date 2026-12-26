@@ -655,16 +655,31 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
       <div className={reportTab === 'report' ? 'block' : 'hidden'}>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 print:border-0 rounded-lg p-6 print:p-0 space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                IMfab — Material Usage, Scrap & Corner Takeoff Report
-              </h2>
-              <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 font-medium">
-                {settings.projectName}
+            <div className="flex items-start gap-3">
+              {settings.manufacturer?.logoDataUrl && (
+                <img
+                  src={settings.manufacturer.logoDataUrl}
+                  alt={settings.manufacturer?.name || 'Manufacturer Logo'}
+                  className="h-10 max-w-28 object-contain shrink-0 rounded bg-white p-1 border border-slate-200 dark:border-slate-700"
+                />
+              )}
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {settings.manufacturer?.name || 'IMfab'} — Material Usage, Scrap & Corner Takeoff Report
+                </h2>
+                <div className="text-xs text-slate-700 dark:text-slate-200 mt-0.5 font-semibold">
+                  {settings.projectName}
+                  {settings.clientName ? ` · Client: ${settings.clientName}` : ''}
+                </div>
+                {settings.projectDescription && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {settings.projectDescription}
+                  </p>
+                )}
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                  Max Duct Length: {settings.maxDuctLengthMm} mm · Seam: {settings.seamType} · Stock: {settings.sheetLengthMm} × {settings.sheetWidthMm} mm
+                </p>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-                Max Duct Length: {settings.maxDuctLengthMm} mm · Seam: {settings.seamType} · Stock: {settings.sheetLengthMm} × {settings.sheetWidthMm} mm
-              </p>
             </div>
             <div className="text-right font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
               <div>Total Sheets: {nesting.totalSheets} · Required Corners: {cornerSummary.totalCorners} pcs</div>

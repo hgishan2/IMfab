@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  Image as ImageIcon,
   Lock,
   Monitor,
   Moon,
@@ -25,6 +26,7 @@ import {
   GaugeType,
   InterfaceMode,
   LockProfile,
+  ManufacturerBrandingConfig,
   QuotationBasis,
   QuotationDefaultsConfig,
   RotationMode,
@@ -34,6 +36,7 @@ import {
 } from '../types/duct';
 import {
   DEFAULT_FLANGE_COLLAR_SLIT,
+  DEFAULT_MANUFACTURER_BRANDING,
   DEFAULT_QUOTATION_DEFAULTS,
   DEFAULT_SETTINGS,
   DEFAULT_WORKSPACE_LAYOUT,
@@ -91,6 +94,7 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('slit-cuts');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
   // Add Lock form state
   const [newLockName, setNewLockName] = useState<string>('');
@@ -125,6 +129,8 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
     settings.quotationDefaults ?? DEFAULT_QUOTATION_DEFAULTS;
   const layoutCfg: WorkspaceLayoutConfig =
     settings.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT;
+  const mfgCfg: ManufacturerBrandingConfig =
+    settings.manufacturer ?? DEFAULT_MANUFACTURER_BRANDING;
   const fd: FittingGeometryDefaults = settings.fittingDefaults;
   const activeFlangeAllowMm = getFlangeAllowanceMm(settings.defaultFlangeType, settings);
 
@@ -196,6 +202,71 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
         ...patch,
       },
     });
+  };
+
+  const updateManufacturer = (patch: Partial<ManufacturerBrandingConfig>) => {
+    onUpdateSettings({
+      ...settings,
+      manufacturer: {
+        ...mfgCfg,
+        ...patch,
+      },
+    });
+  };
+
+  const handleManufacturerLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+    const isImage = file.type.startsWith('image/');
+    if (!isImage && !isSvg) {
+      flashNote('Please select a PNG, JPG, WebP, or SVG logo image.');
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) return;
+      if (isSvg) {
+        if (rawDataUrl.length > 220_000) {
+          flashNote('SVG logo is too large (max ~180 KB). Simplify paths or upload a PNG.');
+          return;
+        }
+        updateManufacturer({ logoDataUrl: rawDataUrl });
+        flashNote(`Uploaded manufacturer SVG logo "${file.name}".`);
+        return;
+      }
+
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 360;
+        const maxH = 140;
+        const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
+        const w = Math.max(1, Math.round(img.width * ratio));
+        const h = Math.max(1, Math.round(img.height * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          updateManufacturer({ logoDataUrl: rawDataUrl });
+          flashNote(`Uploaded manufacturer logo "${file.name}".`);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const optimized = canvas.toDataURL('image/png');
+        updateManufacturer({ logoDataUrl: optimized });
+        flashNote(`Uploaded manufacturer logo "${file.name}" (${w}×${h} px).`);
+      };
+      img.onerror = () => {
+        flashNote('Could not decode selected logo image.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   // --- Lock Profile Handlers ---
@@ -2296,6 +2367,155 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Manufacturer Branding (QR Sticker Sheet & Laser Engraving) */}
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Manufacturer Name &amp; Logo Branding (QR Stickers, Reports &amp; Laser Engraving)
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Configure your fabrication shop name and logo for 100×50 mm QR sticker sheets, printable reports, and CNC laser engraving (uses single-stroke vector emblem on DXF/G-Code).
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg"
+                  onChange={handleManufacturerLogoUpload}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Manufacturer / Shop Name
+                    </label>
+                    <input
+                      type="text"
+                      value={mfgCfg.name}
+                      onChange={(e) => updateManufacturer({ name: e.target.value })}
+                      placeholder="IMfab"
+                      className="w-full px-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Engraved automatically in uppercase single-stroke vector glyphs when enabled.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Manufacturer Logo (QR Stickers &amp; Reports)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="h-11 min-w-16 max-w-36 px-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden">
+                        {mfgCfg.logoDataUrl ? (
+                          <img
+                            src={mfgCfg.logoDataUrl}
+                            alt={mfgCfg.name || 'Manufacturer Logo'}
+                            className="h-9 max-w-32 object-contain"
+                          />
+                        ) : (
+                          <svg
+                            viewBox="0 0 24 24"
+                            className="w-6 h-6 text-slate-700"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-label="Default geometric duct emblem"
+                          >
+                            <polygon points="5,2 19,2 22,5 22,19 19,22 5,22 2,19 2,5" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                            <line x1="6" y1="18" x2="18" y2="6" />
+                          </svg>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 transition-colors"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>{mfgCfg.logoDataUrl ? 'Replace Logo' : 'Upload Logo'}</span>
+                      </button>
+                      {mfgCfg.logoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateManufacturer({ logoDataUrl: undefined });
+                            flashNote('Reverted QR sticker logo to default vector emblem.');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer p-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <input
+                      type="checkbox"
+                      checked={mfgCfg.showNameOnQrSticker}
+                      onChange={(e) =>
+                        updateManufacturer({ showNameOnQrSticker: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-600 rounded"
+                    />
+                    <span>Show Manufacturer Name on QR Sticker Sheet</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer p-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <input
+                      type="checkbox"
+                      checked={mfgCfg.showLogoOnQrSticker}
+                      onChange={(e) =>
+                        updateManufacturer({ showLogoOnQrSticker: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-blue-600 rounded"
+                    />
+                    <span>Show Manufacturer Logo on QR Sticker Sheet</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer p-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <input
+                      type="checkbox"
+                      checked={mfgCfg.includeNameInEngraving}
+                      disabled={!(fd.cncIncludeLaserEngrave ?? true)}
+                      onChange={(e) =>
+                        updateManufacturer({ includeNameInEngraving: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-fuchsia-600 rounded disabled:opacity-50"
+                    />
+                    <span className={!(fd.cncIncludeLaserEngrave ?? true) ? 'opacity-50' : ''}>
+                      Include Manufacturer Name in Laser Engraving
+                    </span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer p-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <input
+                      type="checkbox"
+                      checked={mfgCfg.includeLogoMarkInEngraving}
+                      disabled={!(fd.cncIncludeLaserEngrave ?? true)}
+                      onChange={(e) =>
+                        updateManufacturer({ includeLogoMarkInEngraving: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-fuchsia-600 rounded disabled:opacity-50"
+                    />
+                    <span className={!(fd.cncIncludeLaserEngrave ?? true) ? 'opacity-50' : ''}>
+                      Include Vector Logo Emblem in Laser Engraving
+                    </span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -2972,27 +3192,68 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
         </div>
 
         {/* Project / Work Order Details & Active Standards Readout */}
-        <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <label
-              htmlFor="master-project-name"
-              className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
-            >
-              Project Title:
-            </label>
-            <input
-              id="master-project-name"
-              type="text"
-              value={settings.projectName}
-              onChange={(e) => updateField('projectName', e.target.value)}
-              className="max-w-sm w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+        <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <div className="flex items-center gap-2 min-w-0">
+              <label
+                htmlFor="master-project-name"
+                className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+              >
+                Project:
+              </label>
+              <input
+                id="master-project-name"
+                type="text"
+                value={settings.projectName}
+                onChange={(e) => updateField('projectName', e.target.value)}
+                className="w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <label
+                htmlFor="master-client-name"
+                className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+              >
+                Client:
+              </label>
+              <input
+                id="master-client-name"
+                type="text"
+                value={settings.clientName ?? ''}
+                placeholder="Mechanical contractor / client"
+                onChange={(e) => updateField('clientName', e.target.value)}
+                className="w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 min-w-0">
+              <label
+                htmlFor="master-project-desc"
+                className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+              >
+                Description:
+              </label>
+              <input
+                id="master-project-desc"
+                type="text"
+                value={settings.projectDescription ?? ''}
+                placeholder="Site zone, pressure class, or notes"
+                onChange={(e) => updateField('projectDescription', e.target.value)}
+                className="w-full px-2.5 py-1 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
           </div>
 
-          <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            Active Standards: {settings.maxDuctLengthMm} mm max · {settings.seamType} ·{' '}
-            {settings.defaultFlangeType} (+{activeFlangeAllowMm}mm) · Slits{' '}
-            {slitCfg.enabled ? 'ON' : 'OFF'} · {settings.defaultGauge}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800/70">
+            <span>
+              Manufacturer: {mfgCfg.name || 'IMfab'} (QR {mfgCfg.showNameOnQrSticker || mfgCfg.showLogoOnQrSticker ? 'ON' : 'OFF'} · Engrave {mfgCfg.includeNameInEngraving || mfgCfg.includeLogoMarkInEngraving ? 'ON' : 'OFF'})
+            </span>
+            <span>
+              Active Standards: {settings.maxDuctLengthMm} mm max · {settings.seamType} ·{' '}
+              {settings.defaultFlangeType} (+{activeFlangeAllowMm}mm) · Slits{' '}
+              {slitCfg.enabled ? 'ON' : 'OFF'} · {settings.defaultGauge}
+            </span>
           </div>
         </div>
       </div>

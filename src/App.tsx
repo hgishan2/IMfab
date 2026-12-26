@@ -16,6 +16,7 @@ import {
 } from './types/duct';
 import {
   DEFAULT_QUOTATION_CONFIG,
+  DEFAULT_SETTINGS,
   DEFAULT_WORKSPACE_LAYOUT,
   computeAutoFitLayout,
   getFittingCatalogEntry,
@@ -61,6 +62,7 @@ import { CncExportTab } from './components/CncExportTab';
 import { MasterSettingsTab } from './components/MasterSettingsTab';
 import { QuotationPanel } from './components/QuotationPanel';
 import { CommandPalette } from './components/CommandPalette';
+import { NewJobFormValues, NewJobModal } from './components/NewJobModal';
 
 export default function App() {
   const initialSnapshot = useMemo(() => getInitialLocalSnapshot(), []);
@@ -73,6 +75,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkflowTab>('cutting-list');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [newJobModalOpen, setNewJobModalOpen] = useState<boolean>(false);
   const [isDark, setIsDark] = useState<boolean>(initialSnapshot.isDark);
 
   const [jobs, setJobs] = useState<SavedJobRecord[]>([initialSnapshot.job]);
@@ -325,19 +328,25 @@ export default function App() {
     setBackupNotice(null);
   };
 
-  const handleCreateNewJob = () => {
+  const handleCreateNewJob = (values: NewJobFormValues) => {
     const nextIdx = jobs.length + 1;
     const newId = `job-${Date.now()}`;
-    const newName = `HVAC Fabrication Job #${nextIdx}`;
+    const cleanName = values.projectName.trim() || `HVAC Fabrication Job #${nextIdx}`;
+    const cleanClient = values.clientName.trim();
+    const cleanDesc = values.projectDescription.trim();
+    const baseSettings = values.inheritSettings ? settings : DEFAULT_SETTINGS;
     const newSettings: FabricationSettings = {
-      ...settings,
-      projectName: newName,
+      ...baseSettings,
+      projectName: cleanName,
+      clientName: cleanClient,
+      projectDescription: cleanDesc,
+      manufacturer: baseSettings.manufacturer ?? settings.manufacturer,
     };
-    const prefix = settings.fittingDefaults?.defaultTagPrefix || 'SA-01';
-    const qDefaults = settings.quotationDefaults;
+    const prefix = newSettings.fittingDefaults?.defaultTagPrefix || 'SA-01';
+    const qDefaults = newSettings.quotationDefaults;
     const newJob: SavedJobRecord = {
       id: newId,
-      name: newName,
+      name: cleanName,
       updatedAt: new Date().toISOString(),
       items: [
         {
@@ -349,18 +358,19 @@ export default function App() {
           depth1: 300,
           width2: 500,
           depth2: 300,
-          lengthOrRadius: settings.maxDuctLengthMm,
+          lengthOrRadius: newSettings.maxDuctLengthMm,
           angle: 0,
-          flangeType: settings.defaultFlangeType,
-          gauge: settings.defaultGauge,
+          flangeType: newSettings.defaultFlangeType,
+          gauge: newSettings.defaultGauge,
           quantity: 1,
-          foldLayoutMode: settings.defaultFoldLayoutMode ?? 'auto',
+          foldLayoutMode: newSettings.defaultFoldLayoutMode ?? 'auto',
         },
       ],
       settings: newSettings,
       quote: {
         ...DEFAULT_QUOTATION_CONFIG,
         ...(qDefaults ?? {}),
+        clientName: cleanClient || DEFAULT_QUOTATION_CONFIG.clientName,
         quoteNumber: `QT-${new Date().getFullYear()}-${String(nextIdx).padStart(4, '0')}`,
       },
       manualNestLayout: null,
@@ -373,8 +383,12 @@ export default function App() {
     setQuote(newJob.quote);
     setManualNestLayout(null);
     setSelectedItemId(newJob.items[0]?.id ?? null);
+    setNewJobModalOpen(false);
     void saveJobToIdb(newJob);
-    setBackupNotice({ type: 'ok', text: `Created "${newName}" in IndexedDB.` });
+    setBackupNotice({
+      type: 'ok',
+      text: `Created "${cleanName}"${cleanClient ? ` (${cleanClient})` : ''} in IndexedDB.`,
+    });
   };
 
   const handleDeleteCurrentJob = () => {
@@ -766,7 +780,7 @@ export default function App() {
         backupNotice={backupNotice}
         onSelectHome={() => setActiveTab('cutting-list')}
         onSelectJob={handleSelectJob}
-        onCreateNewJob={handleCreateNewJob}
+        onCreateNewJob={() => setNewJobModalOpen(true)}
         onDeleteCurrentJob={handleDeleteCurrentJob}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onSwitchMode={handleSwitchMode}
@@ -927,13 +941,21 @@ export default function App() {
         onAddCustomTemplate={(tpl) => handleAddCustomTemplateItem(tpl, 1)}
         onSelectItem={setSelectedItemId}
         onSelectJob={handleSelectJob}
-        onCreateNewJob={handleCreateNewJob}
+        onCreateNewJob={() => setNewJobModalOpen(true)}
         onToggleDark={() => setIsDark((d) => !d)}
         onToggleLayoutLock={handleToggleLayoutLock}
         onAutoFitLayout={handleAutoFitLayout}
         onSwitchMode={handleSwitchMode}
         onResetAutoNest={handleResetAutoNest}
         onExportJson={handleExportBackupJson}
+      />
+
+      <NewJobModal
+        open={newJobModalOpen}
+        defaultProjectName={`HVAC Fabrication Job #${jobs.length + 1}`}
+        defaultClientName={settings.clientName ?? quote.clientName ?? ''}
+        onClose={() => setNewJobModalOpen(false)}
+        onCreate={handleCreateNewJob}
       />
     </div>
   );
