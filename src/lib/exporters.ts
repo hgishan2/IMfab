@@ -21,6 +21,7 @@ import {
   getReadinessLabel,
 } from './itemLibrary';
 import { summarizeDuctItem } from './unfolding';
+import { buildPartEngravePolylines, buildPartMarkLines } from './strokeFont';
 
 function dxfLine(x1: number, y1: number, x2: number, y2: number, layer: string): string {
   return [
@@ -64,11 +65,12 @@ function dxfText(x: number, y: number, height: number, text: string, layer: stri
 
 /**
  * Multi-layer ASCII DXF Header & Layer Table:
- * - CUT       (Color 3 = Green)  : Outer cut profiles
- * - CUT_INNER (Color 1 = Red)    : Internal holes, bores & cutouts
- * - MARK      (Color 2 = Yellow) : Internal bend / flange / seam mark lines
- * - TEXT      (Color 4 = Cyan)   : Part IDs & shop text
- * - SHEET     (Color 7 = White)  : Stock sheet boundary
+ * - CUT       (Color 3 = Green)   : Outer cut profiles
+ * - CUT_INNER (Color 1 = Red)     : Internal holes, bores & cutouts
+ * - MARK      (Color 2 = Yellow)  : Internal bend / flange / seam mark lines
+ * - ENGRAVE   (Color 6 = Magenta) : Low-power laser engraving (TAG / fitting type / size)
+ * - TEXT      (Color 4 = Cyan)    : Reference shop text annotations
+ * - SHEET     (Color 7 = White)   : Stock sheet boundary
  */
 function dxfHeaderAndTables(): string {
   return [
@@ -91,7 +93,7 @@ function dxfHeaderAndTables(): string {
     '2',
     'LAYER',
     '70',
-    '5',
+    '6',
     // CUT -> Green (ACI 3)
     '0',
     'LAYER',
@@ -125,6 +127,17 @@ function dxfHeaderAndTables(): string {
     '2',
     '6',
     'DASHED',
+    // ENGRAVE -> Magenta (ACI 6) : Low-power laser surface marking (TAG / type / size)
+    '0',
+    'LAYER',
+    '2',
+    'ENGRAVE',
+    '70',
+    '0',
+    '62',
+    '6',
+    '6',
+    'CONTINUOUS',
     // TEXT -> Cyan (ACI 4)
     '0',
     'LAYER',
@@ -228,14 +241,39 @@ export function generatePartDXF(
   part: FlatPatternPart,
   settings?: FabricationSettings
 ): string {
+  const mark = buildPartMarkLines(part, part.bboxWidth, part.bboxHeight);
   const entities = contourToDxfEntities(
     part.outerContour,
     part.bendLines,
-    `#${part.sourceItemNo} ${part.tagSystem} ${part.partName}`,
+    `${mark.tagLine} ${mark.typeLine} ${mark.sizeLine}`,
     part.innerHoles,
     part.cutSegments,
     settings
   );
+  const includeEngrave = settings?.fittingDefaults?.cncIncludeLaserEngrave ?? true;
+  if (includeEngrave) {
+    const engrave = buildPartEngravePolylines(
+      {
+        instanceId: part.partId,
+        part,
+        x: 0,
+        y: 0,
+        rotationDeg: 0,
+        placedWidth: part.bboxWidth,
+        placedHeight: part.bboxHeight,
+        transformedContour: part.outerContour,
+        transformedHoles: part.innerHoles,
+        transformedCutSegments: part.cutSegments,
+        transformedBendLines: part.bendLines,
+      },
+      { maxTextHeightMm: settings?.fittingDefaults?.cncEngraveTextHeightMm ?? 16 }
+    );
+    for (const poly of engrave.polylines) {
+      for (let i = 0; i < poly.length - 1; i++) {
+        entities.push(dxfLine(poly[i].x, poly[i].y, poly[i + 1].x, poly[i + 1].y, 'ENGRAVE'));
+      }
+    }
+  }
   return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
 }
 
@@ -247,6 +285,8 @@ export function generateSheetDXF(
   settings?: FabricationSettings
 ): string {
   const entities: string[] = [];
+  const includeEngrave = settings?.fittingDefaults?.cncIncludeLaserEngrave ?? true;
+  const maxEngraveH = settings?.fittingDefaults?.cncEngraveTextHeightMm ?? 16;
 
   // Sheet boundary rectangle -> Layer "SHEET"
   const sw = sheet.sheetLengthMm;
@@ -257,8 +297,8 @@ export function generateSheetDXF(
   entities.push(dxfLine(0, sh, 0, 0, 'SHEET'));
 
   for (const inst of sheet.parts) {
-    const tagCode = inst.part.tagSystem.split(' ')[0] || 'DUCT';
-    const label = `#${inst.part.sourceItemNo} ${tagCode} ${inst.part.partName} (${inst.part.gauge})`;
+    const mark = buildPartMarkLines(inst.part, inst.placedWidth, inst.placedHeight);
+    const label = `${mark.tagLine} ${mark.typeLine} ${mark.sizeLine}`;
     entities.push(
       ...contourToDxfEntities(
         inst.transformedContour,
@@ -269,6 +309,15 @@ export function generateSheetDXF(
         settings
       )
     );
+
+    if (includeEngrave) {
+      const engrave = buildPartEngravePolylines(inst, { maxTextHeightMm: maxEngraveH });
+      for (const poly of engrave.polylines) {
+        for (let i = 0; i < poly.length - 1; i++) {
+          entities.push(dxfLine(poly[i].x, poly[i].y, poly[i + 1].x, poly[i + 1].y, 'ENGRAVE'));
+        }
+      }
+    }
   }
 
   return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
@@ -282,7 +331,9 @@ export interface ToolpathSegment {
 
 export interface GCodeStats {
   pierceCount: number;
+  engraveStrokeCount: number;
   cutDistanceMm: number;
+  engraveDistanceMm: number;
   rapidDistanceMm: number;
   estimatedMinutes: number;
   lineCount: number;
@@ -296,6 +347,10 @@ export interface GCodeOptions {
   cutHeightMm?: number;
   safeZMm?: number;
   includeMarkEtch?: boolean;
+  includeLaserEngrave?: boolean;
+  engravePowerPct?: number;
+  engraveFeedRateMmMin?: number;
+  engraveTextHeightMm?: number;
   settings?: FabricationSettings;
 }
 
@@ -305,7 +360,12 @@ export interface GCodeOptions {
 export function generateSheetGCode(
   sheet: NestedSheet,
   options?: GCodeOptions
-): { gcode: string; stats: GCodeStats; toolpathSegments: ToolpathSegment[] } {
+): {
+  gcode: string;
+  stats: GCodeStats;
+  toolpathSegments: ToolpathSegment[];
+  engraveSegments: { p1: Point2D; p2: Point2D }[];
+} {
   const fd = options?.settings?.fittingDefaults;
   const feedRate = options?.feedRate ?? fd?.cncFeedRateMmMin ?? 3600;
   const pierceDelay = options?.pierceDelaySec ?? fd?.cncPierceDelaySec ?? 0.4;
@@ -314,6 +374,21 @@ export function generateSheetGCode(
   const cutHeight = options?.cutHeightMm ?? fd?.cncCutHeightMm ?? 1.5;
   const safeZ = options?.safeZMm ?? fd?.cncSafeZMm ?? 18.0;
   const includeMarkEtch = options?.includeMarkEtch ?? fd?.cncIncludeMarkEtch ?? false;
+  const includeLaserEngrave =
+    options?.includeLaserEngrave ?? fd?.cncIncludeLaserEngrave ?? true;
+  const engravePowerPct = Math.max(
+    1,
+    Math.min(60, options?.engravePowerPct ?? fd?.cncEngravePowerPct ?? 20)
+  );
+  const engravePowerS = Math.round((engravePowerPct / 100) * 1000);
+  const engraveFeed = Math.max(
+    500,
+    Math.min(20000, options?.engraveFeedRateMmMin ?? fd?.cncEngraveFeedRateMmMin ?? 6000)
+  );
+  const engraveMaxH = Math.max(
+    6,
+    Math.min(40, options?.engraveTextHeightMm ?? fd?.cncEngraveTextHeightMm ?? 16)
+  );
 
   const materialLabel =
     sheet.gauge === 'MIXED' ? 'Mixed Gauges' : getGaugeSpec(sheet.gauge, options?.settings).label;
@@ -322,7 +397,10 @@ export function generateSheetGCode(
     `(IMFAB - CNC PLASMA / FIBER LASER POST PROCESSOR)`,
     `(SHEET: ${sheet.sheetId} | MATERIAL: ${materialLabel})`,
     `(SIZE: ${sheet.sheetLengthMm} x ${sheet.sheetWidthMm} mm | PARTS: ${sheet.parts.length})`,
-    `(FEED: ${feedRate} mm/min | RAPID: ${rapidSpeed} mm/min | PIERCE DELAY: ${pierceDelay.toFixed(2)} s)`,
+    `(CUT FEED: ${feedRate} mm/min | RAPID: ${rapidSpeed} mm/min | PIERCE DELAY: ${pierceDelay.toFixed(2)} s)`,
+    includeLaserEngrave
+      ? `(LASER ENGRAVE: ON | POWER: ${engravePowerPct}% [S${engravePowerS}] | FEED: ${engraveFeed} mm/min | SURFACE MARK ONLY)`
+      : `(LASER ENGRAVE: OFF)`,
     `G21 (METRIC MILLIMETERS)`,
     `G90 (ABSOLUTE PROGRAMMING)`,
     `G00 Z${safeZ.toFixed(3)} (SAFE CLEARANCE)`,
@@ -330,10 +408,13 @@ export function generateSheetGCode(
   ];
 
   const segments: ToolpathSegment[] = [];
+  const engraveSegments: { p1: Point2D; p2: Point2D }[] = [];
   let cursor: Point2D = { x: 0, y: 0 };
   let cutDistanceMm = 0;
+  let engraveDistanceMm = 0;
   let rapidDistanceMm = 0;
   let pierceCount = 0;
+  let engraveStrokeCount = 0;
 
   const emitClosedLoop = (loopPts: Point2D[], commentLabel?: string) => {
     if (loopPts.length < 3) return;
@@ -346,7 +427,7 @@ export function generateSheetGCode(
     }
     lines.push(`G00 X${start.x.toFixed(3)} Y${start.y.toFixed(3)}`);
     lines.push(`G00 Z${pierceHeight.toFixed(3)} (PIERCE HEIGHT)`);
-    lines.push(`M03 (TORCH / LASER ON)`);
+    lines.push(`M03 S1000 (TORCH / LASER ON - FULL CUT POWER)`);
     if (pierceDelay > 0) {
       lines.push(`G04 P${pierceDelay.toFixed(2)} (PIERCE DELAY)`);
     }
@@ -385,7 +466,11 @@ export function generateSheetGCode(
     }
     lines.push(`G00 X${p1.x.toFixed(3)} Y${p1.y.toFixed(3)}`);
     lines.push(`G00 Z${pierceHeight.toFixed(3)} (${isEtch ? 'ETCH HEIGHT' : 'PIERCE HEIGHT'})`);
-    lines.push(`M03 (${isEtch ? 'LOW-POWER MARK ON' : 'TORCH / LASER ON'})`);
+    lines.push(
+      isEtch
+        ? `M03 S${engravePowerS} (LOW-POWER MARK ON - ${engravePowerPct}%)`
+        : `M03 S1000 (TORCH / LASER ON - FULL CUT POWER)`
+    );
     if (!isEtch && pierceDelay > 0) {
       lines.push(`G04 P${pierceDelay.toFixed(2)} (PIERCE DELAY)`);
     }
@@ -395,12 +480,59 @@ export function generateSheetGCode(
     cutDistanceMm += segLen;
     segments.push({ type: 'cut', p1, p2 });
     lines.push(
-      `G01 X${p2.x.toFixed(3)} Y${p2.y.toFixed(3)} F${isEtch ? Math.round(feedRate * 1.4) : feedRate}`
+      `G01 X${p2.x.toFixed(3)} Y${p2.y.toFixed(3)} F${isEtch ? engraveFeed : feedRate}`
     );
     lines.push(`M05 (TORCH / LASER OFF)`);
     lines.push(`G00 Z${safeZ.toFixed(3)}`);
     cursor = p2;
   };
+
+  const emitEngravePolyline = (poly: Point2D[]) => {
+    if (poly.length < 2) return;
+    const start = poly[0];
+    rapidDistanceMm += Math.hypot(start.x - cursor.x, start.y - cursor.y);
+    segments.push({ type: 'rapid', p1: cursor, p2: start });
+    lines.push(`G00 X${start.x.toFixed(3)} Y${start.y.toFixed(3)}`);
+    lines.push(`M03 S${engravePowerS}`);
+    let prev = start;
+    for (let i = 1; i < poly.length; i++) {
+      const next = poly[i];
+      const segLen = Math.hypot(next.x - prev.x, next.y - prev.y);
+      if (segLen < 0.15) continue;
+      engraveDistanceMm += segLen;
+      engraveSegments.push({ p1: prev, p2: next });
+      lines.push(`G01 X${next.x.toFixed(3)} Y${next.y.toFixed(3)} F${engraveFeed}`);
+      prev = next;
+    }
+    lines.push(`M05`);
+    engraveStrokeCount += 1;
+    cursor = prev;
+  };
+
+  // PASS 1: Low-power laser engraving while the sheet is completely flat and rigid
+  if (includeLaserEngrave) {
+    lines.push(``);
+    lines.push(
+      `(=== PASS 1: LOW-POWER LASER ENGRAVING [${engravePowerPct}% POWER / NO THROUGH-CUT] ===)`
+    );
+    lines.push(`G00 Z${(cutHeight + 0.5).toFixed(3)} (ENGRAVE FOCUS HEIGHT)`);
+    for (const inst of sheet.parts) {
+      if (inst.transformedContour.length < 3) continue;
+      const engrave = buildPartEngravePolylines(inst, { maxTextHeightMm: engraveMaxH });
+      if (engrave.polylines.length === 0) continue;
+      lines.push(
+        `(ENGRAVE: ${engrave.linesText.join(' / ')} | H=${engrave.textHeightMm}mm)`
+      );
+      for (const poly of engrave.polylines) {
+        emitEngravePolyline(poly);
+      }
+    }
+    lines.push(`G00 Z${safeZ.toFixed(3)} (END ENGRAVE PASS)`);
+  }
+
+  // PASS 2: Full-power cutting (inner holes -> relief slits -> outer perimeter)
+  lines.push(``);
+  lines.push(`(=== PASS 2: FULL-POWER SHEET CUTTING ===)`);
 
   for (const inst of sheet.parts) {
     const pts = inst.transformedContour;
@@ -456,20 +588,24 @@ export function generateSheetGCode(
   lines.push(`M30 (END OF PROGRAM)`);
 
   const cutMins = cutDistanceMm / feedRate;
+  const engraveMins = engraveDistanceMm / engraveFeed;
   const rapidMins = rapidDistanceMm / rapidSpeed;
   const pierceMins = (pierceCount * pierceDelay) / 60;
-  const estimatedMinutes = Number((cutMins + rapidMins + pierceMins).toFixed(2));
+  const estimatedMinutes = Number((cutMins + engraveMins + rapidMins + pierceMins).toFixed(2));
 
   return {
     gcode: lines.join('\n'),
     stats: {
       pierceCount,
+      engraveStrokeCount,
       cutDistanceMm: Math.round(cutDistanceMm),
+      engraveDistanceMm: Math.round(engraveDistanceMm),
       rapidDistanceMm: Math.round(rapidDistanceMm),
       estimatedMinutes,
       lineCount: lines.length,
     },
     toolpathSegments: segments,
+    engraveSegments,
   };
 }
 
@@ -497,11 +633,12 @@ export async function generateAllSheetsDxfZip(
       `Total Sheets: ${sheets.length}`,
       ``,
       `Layer Mapping (FastCAM / CypCut / Lantek / ProNest):`,
-      `  CUT       (Color 3 - Green)  : Outer cut contours`,
-      `  CUT_INNER (Color 1 - Red)    : Internal holes, bores & cutouts (cut prior to perimeter)`,
-      `  MARK      (Color 2 - Yellow) : Internal bend, flange, and seam mark lines`,
-      `  TEXT      (Color 4 - Cyan)   : Part IDs and shop labels`,
-      `  SHEET     (Color 7 - White)  : Stock sheet boundary`,
+      `  CUT       (Color 3 - Green)   : Outer cut contours (full power through-cut)`,
+      `  CUT_INNER (Color 1 - Red)     : Internal holes, bores & cutouts (cut prior to perimeter)`,
+      `  MARK      (Color 2 - Yellow)  : Internal bend, flange, and seam mark lines`,
+      `  ENGRAVE   (Color 6 - Magenta) : Low-power laser engraving (TAG / fitting type / size — NOT a through-cut)`,
+      `  TEXT      (Color 4 - Cyan)    : Reference shop text labels`,
+      `  SHEET     (Color 7 - White)   : Stock sheet boundary`,
     ].join('\n')
   );
 

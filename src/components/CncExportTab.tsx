@@ -72,6 +72,12 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   const [cutHeight, setCutHeight] = useState<number>(
     settings.fittingDefaults.cncCutHeightMm
   );
+  const [includeLaserEngrave, setIncludeLaserEngrave] = useState<boolean>(
+    settings.fittingDefaults.cncIncludeLaserEngrave ?? true
+  );
+  const [engravePowerPct, setEngravePowerPct] = useState<number>(
+    settings.fittingDefaults.cncEngravePowerPct ?? 20
+  );
   const [gcodeExt, setGcodeExt] = useState<'nc' | 'tap'>(
     settings.fittingDefaults.cncGcodeExtension ?? 'nc'
   );
@@ -98,9 +104,20 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
       cutHeightMm: cutHeight,
       safeZMm: settings.fittingDefaults.cncSafeZMm ?? 25,
       includeMarkEtch: settings.fittingDefaults.cncIncludeMarkEtch ?? false,
-      settings,
+      includeLaserEngrave,
+      engravePowerPct,
+      engraveFeedRateMmMin: settings.fittingDefaults.cncEngraveFeedRateMmMin ?? 6000,
+      engraveTextHeightMm: settings.fittingDefaults.cncEngraveTextHeightMm ?? 16,
+      settings: {
+        ...settings,
+        fittingDefaults: {
+          ...settings.fittingDefaults,
+          cncIncludeLaserEngrave: includeLaserEngrave,
+          cncEngravePowerPct: engravePowerPct,
+        },
+      },
     }),
-    [feedRate, pierceDelay, pierceHeight, cutHeight, settings]
+    [feedRate, pierceDelay, pierceHeight, cutHeight, includeLaserEngrave, engravePowerPct, settings]
   );
 
   const cncProgram = useMemo(() => {
@@ -110,8 +127,8 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
 
   const dxfPreview = useMemo(() => {
     if (!activeSheet) return '';
-    return generateSheetDXF(activeSheet, settings);
-  }, [activeSheet, settings]);
+    return generateSheetDXF(activeSheet, gcodeOptions.settings);
+  }, [activeSheet, gcodeOptions.settings]);
 
   const activeSlitCount = useMemo(() => {
     if (!activeSheet) return 0;
@@ -133,7 +150,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
       const zipBlob = await generateAllSheetsDxfZip(
         nesting.sheets,
         settings.projectName,
-        settings
+        gcodeOptions.settings
       );
       const safeName = settings.projectName.replace(/[^a-zA-Z0-9_-]/g, '_');
       triggerBlobDownload(`${safeName}_CNC_DXF_Sheets.zip`, zipBlob);
@@ -305,6 +322,36 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                   className="w-14 px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
+              <label
+                className="inline-flex items-center gap-1.5 cursor-pointer pl-2 border-l border-slate-300 dark:border-slate-700"
+                title="Mark TAG / fitting type / size with low-power laser engraving (not a deep cut)"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeLaserEngrave}
+                  onChange={(e) => setIncludeLaserEngrave(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-fuchsia-600 rounded"
+                />
+                <span className="font-medium text-fuchsia-700 dark:text-fuchsia-400">
+                  Engrave
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  step={1}
+                  disabled={!includeLaserEngrave}
+                  aria-label="Laser engraving power percent"
+                  value={engravePowerPct}
+                  onChange={(e) =>
+                    setEngravePowerPct(
+                      Math.max(1, Math.min(60, Number(e.target.value) || 20))
+                    )
+                  }
+                  className="w-12 px-1.5 py-0.5 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-45"
+                />
+                <span className="text-slate-500 dark:text-slate-400">%</span>
+              </label>
             </div>
           </div>
 
@@ -379,13 +426,29 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                       />
                     ))
                   )}
+                  {/* Laser Engraving Vector Text (TAG / Type / Size) in Magenta */}
+                  {cncProgram.engraveSegments.map((seg, i) => (
+                    <line
+                      key={`eng-${i}`}
+                      x1={seg.p1.x}
+                      y1={seg.p1.y}
+                      x2={seg.p2.x}
+                      y2={seg.p2.y}
+                      stroke="#e879f9"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                    />
+                  ))}
                   <circle cx={0} cy={0} r={16} fill="#06b6d4" />
                 </svg>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-300 pt-2">
-                  <span className="inline-flex items-center gap-3">
+                  <span className="inline-flex flex-wrap items-center gap-3">
                     <span className="inline-flex items-center gap-1">
                       <span className="w-3 h-0.5 bg-green-500 inline-block" /> CUT
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-3 h-0.5 bg-fuchsia-400 inline-block" /> ENGRAVE ({engravePowerPct}%)
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-3 h-0.5 bg-cyan-400 inline-block" /> SLIT ({activeSlitCount})

@@ -26,6 +26,7 @@ import {
   RotationMode,
 } from '../types/duct';
 import { getGaugeSpec, KERF_PRESETS } from '../lib/constants';
+import { buildPartMarkLines } from '../lib/strokeFont';
 import {
   findFirstValidSpotOnSheet,
   isInstancePlacementValid,
@@ -1421,35 +1422,71 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 />
               ))}
 
-              {/* Part Label & Rotation */}
-              {labelFit > 65 && (
-                <text
-                  x={cx}
-                  y={cy - (labelFit > 140 ? fontSize * 0.5 : 0)}
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  fill="#f8fafc"
-                  fontSize={fontSize}
-                  fontFamily="JetBrains Mono"
-                  fontWeight="600"
-                >
-                  #{inst.part.sourceItemNo} {inst.part.tagSystem.split(' ')[0]}
-                  {inst.rotationDeg !== 0 ? ` (${inst.rotationDeg}°)` : ''}
-                </text>
-              )}
-              {labelFit > 140 && (
-                <text
-                  x={cx}
-                  y={cy + fontSize * 0.8}
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  fill={hasConflict ? '#fecaca' : '#94a3b8'}
-                  fontSize={fontSize * 0.78}
-                  fontFamily="JetBrains Mono"
-                >
-                  {Math.round(inst.placedWidth)}×{Math.round(inst.placedHeight)}
-                </text>
-              )}
+              {/* Part Label: TAG / Fitting Type / Size (matches laser engraving) */}
+              {(() => {
+                const mark = buildPartMarkLines(
+                  inst.part,
+                  inst.placedWidth,
+                  inst.placedHeight
+                );
+                const showThreeLines = labelFit > 175;
+                const showTwoLines = labelFit > 125;
+                return (
+                  <>
+                    {labelFit > 65 && (
+                      <text
+                        x={cx}
+                        y={
+                          cy -
+                          (showThreeLines
+                            ? fontSize * 0.95
+                            : showTwoLines
+                              ? fontSize * 0.5
+                              : 0)
+                        }
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fill="#f8fafc"
+                        fontSize={fontSize}
+                        fontFamily="JetBrains Mono"
+                        fontWeight="600"
+                      >
+                        {mark.tagLine}
+                        {inst.rotationDeg !== 0 ? ` (${inst.rotationDeg}°)` : ''}
+                      </text>
+                    )}
+                    {showThreeLines && (
+                      <text
+                        x={cx}
+                        y={cy + fontSize * 0.05}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fill="#e879f9"
+                        fontSize={fontSize * 0.72}
+                        fontFamily="JetBrains Mono"
+                        fontWeight="600"
+                      >
+                        {mark.typeLine}
+                      </text>
+                    )}
+                    {showTwoLines && (
+                      <text
+                        x={cx}
+                        y={cy + (showThreeLines ? fontSize * 1.0 : fontSize * 0.78)}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fill={hasConflict ? '#fecaca' : '#94a3b8'}
+                        fontSize={fontSize * 0.76}
+                        fontFamily="JetBrains Mono"
+                      >
+                        {showThreeLines
+                          ? mark.sizeLine
+                          : `${mark.typeLine} · ${mark.sizeLine}`}
+                      </text>
+                    )}
+                  </>
+                );
+              })()}
             </g>
           );
         })}

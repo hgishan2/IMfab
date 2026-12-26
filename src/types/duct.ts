@@ -144,6 +144,10 @@ export interface FittingGeometryDefaults {
   cncRapidSpeedMmMin?: number;
   cncSafeZMm?: number;
   cncIncludeMarkEtch?: boolean;
+  cncIncludeLaserEngrave?: boolean;
+  cncEngravePowerPct?: number;
+  cncEngraveFeedRateMmMin?: number;
+  cncEngraveTextHeightMm?: number;
   cncGcodeExtension?: 'nc' | 'tap';
   dxfIncludeTextLabels?: boolean;
   dxfTextHeightMm?: number;

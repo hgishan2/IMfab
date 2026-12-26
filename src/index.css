@@ -18,6 +18,173 @@
   }
 }
 
+/* Soft Grey Eye-Care Theme (applies only when dark mode is off & never on print) */
+@media screen {
+  html:not(.dark) {
+    color-scheme: light;
+    background-color: #c8cfd7;
+    color: #0f172a;
+  }
+
+  html:not(.dark) body {
+    background-color: #c8cfd7;
+    color: #0f172a;
+  }
+
+  /* Primary elevated surfaces (previously pure white) -> calm neutral grey */
+  html:not(.dark) .bg-white {
+    background-color: #dce1e6;
+  }
+  html:not(.dark) .bg-white\/90 {
+    background-color: rgba(216, 222, 228, 0.92);
+  }
+  html:not(.dark) .bg-white\/85 {
+    background-color: rgba(216, 222, 228, 0.88);
+  }
+  html:not(.dark) .bg-white\/80 {
+    background-color: rgba(216, 222, 228, 0.82);
+  }
+  html:not(.dark) .focus\:bg-white:focus {
+    background-color: #e4e8ec;
+  }
+
+  /* Secondary subtle headers & input backdrops */
+  html:not(.dark) .bg-slate-50 {
+    background-color: #d2d8df;
+  }
+  html:not(.dark) .bg-slate-50\/90 {
+    background-color: rgba(210, 216, 223, 0.9);
+  }
+  html:not(.dark) .bg-slate-50\/80 {
+    background-color: rgba(210, 216, 223, 0.82);
+  }
+  html:not(.dark) .bg-slate-50\/70 {
+    background-color: rgba(210, 216, 223, 0.72);
+  }
+  html:not(.dark) .bg-slate-50\/60 {
+    background-color: rgba(210, 216, 223, 0.62);
+  }
+  html:not(.dark) .bg-slate-50\/50 {
+    background-color: rgba(210, 216, 223, 0.52);
+  }
+  html:not(.dark) .hover\:bg-slate-50:hover {
+    background-color: #cfd6de;
+  }
+
+  /* Outer canvas & recessed tracks */
+  html:not(.dark) .bg-slate-100 {
+    background-color: #c8cfd7;
+  }
+  html:not(.dark) .hover\:bg-slate-100:hover {
+    background-color: #c5cdd6;
+  }
+
+  html:not(.dark) .bg-slate-200 {
+    background-color: #bac2cc;
+  }
+  html:not(.dark) .bg-slate-200\/80 {
+    background-color: rgba(186, 194, 204, 0.82);
+  }
+  html:not(.dark) .bg-slate-200\/70 {
+    background-color: rgba(186, 194, 204, 0.72);
+  }
+  html:not(.dark) .hover\:bg-slate-200:hover {
+    background-color: #b4bdc8;
+  }
+  html:not(.dark) .hover\:bg-slate-200\/70:hover {
+    background-color: rgba(180, 189, 200, 0.72);
+  }
+  html:not(.dark) .hover\:bg-slate-200\/60:hover {
+    background-color: rgba(180, 189, 200, 0.62);
+  }
+
+  html:not(.dark) .bg-slate-300 {
+    background-color: #9aa5b1;
+  }
+
+  /* Muted tinted accents (no glowing bright pastel flashes) */
+  html:not(.dark) .bg-blue-50,
+  html:not(.dark) .hover\:bg-blue-50:hover {
+    background-color: #c4d5e8;
+  }
+  html:not(.dark) .bg-blue-50\/80 {
+    background-color: rgba(196, 213, 232, 0.82);
+  }
+  html:not(.dark) .bg-blue-50\/75 {
+    background-color: rgba(196, 213, 232, 0.76);
+  }
+  html:not(.dark) .bg-blue-50\/70,
+  html:not(.dark) .hover\:bg-blue-50\/70:hover {
+    background-color: rgba(196, 213, 232, 0.7);
+  }
+  html:not(.dark) .hover\:bg-blue-50\/60:hover,
+  html:not(.dark) .bg-blue-50\/50 {
+    background-color: rgba(196, 213, 232, 0.56);
+  }
+  html:not(.dark) .bg-blue-50\/40 {
+    background-color: rgba(196, 213, 232, 0.44);
+  }
+
+  html:not(.dark) .bg-emerald-50 {
+    background-color: #c2ddd2;
+  }
+  html:not(.dark) .bg-emerald-50\/70 {
+    background-color: rgba(194, 221, 210, 0.74);
+  }
+  html:not(.dark) .hover\:bg-emerald-50\/60:hover {
+    background-color: rgba(194, 221, 210, 0.65);
+  }
+
+  html:not(.dark) .bg-amber-50 {
+    background-color: #e2d8be;
+  }
+  html:not(.dark) .bg-amber-50\/90 {
+    background-color: rgba(226, 216, 190, 0.9);
+  }
+  html:not(.dark) .bg-amber-50\/80 {
+    background-color: rgba(226, 216, 190, 0.82);
+  }
+  html:not(.dark) .bg-amber-50\/75 {
+    background-color: rgba(226, 216, 190, 0.76);
+  }
+  html:not(.dark) .bg-amber-50\/70 {
+    background-color: rgba(226, 216, 190, 0.7);
+  }
+  html:not(.dark) .bg-amber-50\/60 {
+    background-color: rgba(226, 216, 190, 0.6);
+  }
+
+  html:not(.dark) .bg-red-50,
+  html:not(.dark) .hover\:bg-red-50:hover {
+    background-color: #e2c5c5;
+  }
+  html:not(.dark) .bg-red-50\/70 {
+    background-color: rgba(226, 197, 197, 0.72);
+  }
+
+  /* Crisp soft-grey borders & table row dividers */
+  html:not(.dark) .border-slate-50,
+  html:not(.dark) .border-slate-100 {
+    border-color: #bec7d1;
+  }
+  html:not(.dark) .border-slate-200 {
+    border-color: #b1bbc6;
+  }
+  html:not(.dark) .border-slate-300,
+  html:not(.dark) .hover\:border-slate-300:hover {
+    border-color: #97a3b0;
+  }
+  html:not(.dark) .border-slate-300\/70 {
+    border-color: rgba(151, 163, 176, 0.72);
+  }
+  html:not(.dark) .divide-slate-100 > :not(:last-child) {
+    border-color: #bcc5cf;
+  }
+  html:not(.dark) .divide-slate-200 > :not(:last-child) {
+    border-color: #adb7c2;
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Box, Columns2, Grid, Layers, RotateCcw } from 'lucide-react';
+import { Box, Columns2, Grid, Layers, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import { DuctItem, FabricationSettings } from '../types/duct';
 import {
   getFittingCatalogEntry,
@@ -1159,14 +1159,104 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [showSeams, setShowSeams] = useState<boolean>(true);
   const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [manualHeightPx, setManualHeightPx] = useState<number | null>(null);
+  const [isResizingHeight, setIsResizingHeight] = useState<boolean>(false);
+  const [viewportDims, setViewportDims] = useState<{ w: number; h: number }>({ w: 480, h: 320 });
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const ductGroupRef = useRef<THREE.Group | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const bboxRef = useRef<THREE.Box3 | null>(null);
+  const userInteractedRef = useRef<boolean>(false);
   const requestRenderRef = useRef<() => void>(() => {});
   const resetViewRef = useRef<() => void>(() => {});
+
+  // Esc exits expanded Geometry Preview
+  useEffect(() => {
+    if (!isExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isExpanded]);
+
+  // Vertical drag resize for standalone (non-fillHeight) Geometry Preview
+  const dragStartRef = useRef<{ y: number; h: number }>({ y: 0, h: 420 });
+  useEffect(() => {
+    if (!isResizingHeight) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (e: MouseEvent) => {
+      const nextH = Math.round(
+        Math.max(220, Math.min(920, dragStartRef.current.h + (e.clientY - dragStartRef.current.y)))
+      );
+      setManualHeightPx(nextH);
+    };
+    const onUp = () => setIsResizingHeight(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isResizingHeight]);
+
+  // Exact FOV + aspect-ratio bounding-box framing so resizing never clips any duct detail
+  const fitBoxToCamera = (
+    box: THREE.Box3,
+    camera: THREE.PerspectiveCamera,
+    controls: OrbitControls,
+    preserveDir = false
+  ) => {
+    const viewDir =
+      preserveDir && camera.position.lengthSq() > 0.0001
+        ? camera.position.clone().sub(controls.target).normalize()
+        : new THREE.Vector3(0.88, 0.56, 0.96).normalize();
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    const right = new THREE.Vector3().crossVectors(worldUp, viewDir);
+    if (right.lengthSq() < 1e-4) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(viewDir, right).normalize();
+
+    const corners = [
+      new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+    ];
+
+    let maxR = 0.05;
+    let maxU = 0.05;
+    let maxF = 0.05;
+    for (const c of corners) {
+      maxR = Math.max(maxR, Math.abs(c.dot(right)));
+      maxU = Math.max(maxU, Math.abs(c.dot(up)));
+      maxF = Math.max(maxF, Math.abs(c.dot(viewDir)));
+    }
+
+    const vFov = (camera.fov * Math.PI) / 180;
+    const halfTanV = Math.max(0.05, Math.tan(vFov / 2));
+    const aspect = Math.max(0.35, camera.aspect || 1);
+    const halfTanH = halfTanV * aspect;
+
+    const dist = Math.max(maxU / halfTanV, maxR / halfTanH) * 1.24 + maxF;
+    camera.position.copy(viewDir.multiplyScalar(dist));
+    controls.target.set(0, 0, 0);
+    controls.update();
+    requestRenderRef.current();
+  };
 
   const itemSummary = useMemo(() => {
     if (!item) return null;
@@ -1184,7 +1274,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eaf0f7');
+    scene.background = new THREE.Color('#d2dae3');
     sceneRef.current = scene;
 
     const width = Math.max(260, el.clientWidth);
@@ -1284,7 +1374,11 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     };
     requestRenderRef.current = requestRender;
 
+    const onControlsStart = () => {
+      userInteractedRef.current = true;
+    };
     controls.addEventListener('change', requestRender);
+    controls.addEventListener('start', onControlsStart);
 
     let resizeRafId = 0;
     let lastW = width;
@@ -1308,7 +1402,12 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
         camera.aspect = nw / nh;
         camera.updateProjectionMatrix();
         renderer.setSize(nw, nh, false);
-        requestRender();
+        setViewportDims({ w: nw, h: nh });
+        if (!userInteractedRef.current && bboxRef.current) {
+          fitBoxToCamera(bboxRef.current, camera, controls, false);
+        } else {
+          requestRender();
+        }
       });
     });
     ro.observe(el);
@@ -1320,6 +1419,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
       if (resizeRafId) cancelAnimationFrame(resizeRafId);
       if (rafId) cancelAnimationFrame(rafId);
       controls.removeEventListener('change', requestRender);
+      controls.removeEventListener('start', onControlsStart);
       controls.dispose();
       if (ductGroupRef.current) {
         disposeObjectTree(ductGroupRef.current);
@@ -1366,9 +1466,8 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     ductGroupRef.current = meshGroup;
 
     const box = new THREE.Box3().setFromObject(meshGroup);
-    const size = new THREE.Vector3();
-    box.getSize(size);
-    const maxDim = Math.max(0.25, size.x, size.y, size.z);
+    bboxRef.current = box;
+    userInteractedRef.current = false;
 
     if (grid) {
       grid.visible = showGrid;
@@ -1376,11 +1475,8 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     }
 
     const fitCamera = () => {
-      const dist = maxDim * 1.65;
-      camera.position.set(dist * 0.88, dist * 0.56, dist * 0.96);
-      controls.target.set(0, 0, 0);
-      controls.update();
-      requestRenderRef.current();
+      userInteractedRef.current = false;
+      fitBoxToCamera(box, camera, controls, false);
     };
     resetViewRef.current = fitCamera;
     fitCamera();
@@ -1395,7 +1491,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
 
   if (!item) {
     return (
-      <div className="flex items-center justify-center h-64 bg-[#eaf0f7] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-600 dark:text-slate-400">
+      <div className="flex items-center justify-center h-64 bg-[#d2dae3] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-600 dark:text-slate-400">
         Select or add a duct item to inspect its 3D geometry.
       </div>
     );
@@ -1429,9 +1525,13 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
 
   return (
     <div
-      className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col ${
-        fillHeight ? 'h-full min-h-[260px]' : ''
-      }`}
+      className={
+        isExpanded
+          ? 'fixed inset-3 z-50 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl shadow-2xl overflow-hidden flex flex-col'
+          : `bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col ${
+              fillHeight ? 'h-full min-h-[180px]' : ''
+            }`
+      }
     >
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
@@ -1517,32 +1617,54 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
           <button
             type="button"
             onClick={() => resetViewRef.current()}
-            title="Reset 3D camera orbit"
+            title="Fit duct to viewport and reset camera orbit"
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <RotateCcw className="w-3 h-3" />
-            Reset
+            Fit
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsExpanded((v) => !v)}
+            title={isExpanded ? 'Exit full-screen preview (Esc)' : 'Expand Geometry Preview full screen'}
+            aria-label={isExpanded ? 'Exit full-screen preview' : 'Expand Geometry Preview'}
+            className="inline-flex items-center justify-center p-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {isExpanded ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
       </div>
 
       {/* 4-Section CAMduct Quad Grid (keeps 3D canvas always mounted for smooth toggle) */}
       <div
+        style={
+          !isExpanded && !fillHeight && manualHeightPx !== null
+            ? { height: `${manualHeightPx}px` }
+            : undefined
+        }
         className={
           viewLayout === 'quad'
             ? `grid grid-cols-1 md:grid-cols-2 grid-rows-2 gap-px bg-slate-300 dark:bg-slate-700 ${
-                fillHeight
+                isExpanded || fillHeight
                   ? 'flex-1 min-h-0'
-                  : compact
-                    ? 'h-[380px]'
-                    : 'h-[470px]'
+                  : manualHeightPx !== null
+                    ? ''
+                    : compact
+                      ? 'h-[380px]'
+                      : 'h-[470px]'
               }`
-            : `relative bg-[#eaf0f7] ${
-                fillHeight
+            : `relative bg-[#d2dae3] ${
+                isExpanded || fillHeight
                   ? 'flex-1 min-h-0'
-                  : compact
-                    ? 'h-72'
-                    : 'h-96'
+                  : manualHeightPx !== null
+                    ? ''
+                    : compact
+                      ? 'h-72'
+                      : 'h-96'
               }`
         }
       >
@@ -1553,7 +1675,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
 
         {/* Q2 Top-Right (or Full in 3D mode): Interactive 3D Isometric WebGL */}
         <div
-          className={`relative bg-[#eaf0f7] ${
+          className={`relative bg-[#d2dae3] ${
             viewLayout === 'quad' ? 'min-h-0 h-full overflow-hidden' : 'w-full h-full'
           }`}
         >
@@ -1567,8 +1689,8 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
             aria-label="Interactive 3D ductwork viewport"
           />
 
-          {/* Compact HUD (Only expanded in 3D-only mode to keep 4-view clean) */}
-          {viewLayout === '3d' && (
+          {/* Compact HUD (Only expanded in 3D-only mode with enough vertical room) */}
+          {viewLayout === '3d' && viewportDims.h >= 210 && (
             <div className="pointer-events-none absolute top-8 left-2 z-10 bg-white/90 border border-slate-300 rounded px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-slate-800 shadow-xs space-y-0.5">
               {vavDims ? (
                 <>
@@ -1621,9 +1743,11 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
             </div>
           )}
 
-          <div className="pointer-events-none absolute bottom-1.5 right-2 z-10 bg-white/85 border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-mono text-slate-600 shadow-xs">
-            Drag rotate · Scroll zoom · Right-drag pan
-          </div>
+          {viewportDims.w >= 260 && viewportDims.h >= 150 && (
+            <div className="pointer-events-none absolute bottom-1.5 right-2 z-10 bg-white/85 border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-mono text-slate-600 shadow-xs">
+              Drag rotate · Scroll zoom · Right-drag pan
+            </div>
+          )}
         </div>
 
         {/* Q3 Bottom-Left: FRONT / END Orthographic */}
@@ -1638,7 +1762,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
       </div>
 
       {/* Dimension Summary Strip below Quad Viewport */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
         <div className="flex flex-wrap items-center gap-3">
           {vavDims ? (
             <>
@@ -1693,6 +1817,25 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
           </span>
         )}
       </div>
+
+      {/* Standalone Vertical Drag Resize Handle */}
+      {!isExpanded && !fillHeight && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize Geometry Preview height"
+          title="Drag vertically to resize Geometry Preview"
+          onMouseDown={(e) => {
+            const defaultH =
+              viewLayout === 'quad' ? (compact ? 380 : 470) : compact ? 288 : 384;
+            dragStartRef.current = { y: e.clientY, h: manualHeightPx ?? defaultH };
+            setIsResizingHeight(true);
+          }}
+          className="h-1.5 w-full bg-slate-100 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 cursor-row-resize flex items-center justify-center group"
+        >
+          <span className="w-10 h-0.5 rounded-full bg-slate-400/70 group-hover:bg-blue-500 transition-colors" />
+        </div>
+      )}
     </div>
   );
 };

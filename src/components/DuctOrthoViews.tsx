@@ -43,15 +43,16 @@ const DimH: React.FC<DimHProps> = ({ x1, x2, yAnchor, yDim, label }) => {
   const dir = yDim > yAnchor ? 1 : -1;
   return (
     <g className="pointer-events-none">
-      <line x1={x1} y1={yAnchor} x2={x1} y2={yDim + dir * 4} stroke="#64748b" strokeWidth={0.8} />
-      <line x1={x2} y1={yAnchor} x2={x2} y2={yDim + dir * 4} stroke="#64748b" strokeWidth={0.8} />
+      <line x1={x1} y1={yAnchor} x2={x1} y2={yDim + dir * 4} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      <line x1={x2} y1={yAnchor} x2={x2} y2={yDim + dir * 4} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
       <line
         x1={minX}
         y1={yDim}
         x2={maxX}
         y2={yDim}
         stroke="#1d4ed8"
-        strokeWidth={1}
+        strokeWidth={1.25}
+        vectorEffect="non-scaling-stroke"
         markerStart="url(#camduct-arrow-start)"
         markerEnd="url(#camduct-arrow-end)"
       />
@@ -61,7 +62,7 @@ const DimH: React.FC<DimHProps> = ({ x1, x2, yAnchor, yDim, label }) => {
         width={label.length * 6.4 + 8}
         height={13}
         rx={2}
-        fill="#eaf0f7"
+        fill="#d2dae3"
         fillOpacity={0.92}
       />
       <text
@@ -96,15 +97,16 @@ const DimV: React.FC<DimVProps> = ({ y1, y2, xAnchor, xDim, label }) => {
   const dir = xDim > xAnchor ? 1 : -1;
   return (
     <g className="pointer-events-none">
-      <line x1={xAnchor} y1={y1} x2={xDim + dir * 4} y2={y1} stroke="#64748b" strokeWidth={0.8} />
-      <line x1={xAnchor} y1={y2} x2={xDim + dir * 4} y2={y2} stroke="#64748b" strokeWidth={0.8} />
+      <line x1={xAnchor} y1={y1} x2={xDim + dir * 4} y2={y1} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      <line x1={xAnchor} y1={y2} x2={xDim + dir * 4} y2={y2} stroke="#64748b" strokeWidth={1} vectorEffect="non-scaling-stroke" />
       <line
         x1={xDim}
         y1={minY}
         x2={xDim}
         y2={maxY}
         stroke="#1d4ed8"
-        strokeWidth={1}
+        strokeWidth={1.25}
+        vectorEffect="non-scaling-stroke"
         markerStart="url(#camduct-arrow-start)"
         markerEnd="url(#camduct-arrow-end)"
       />
@@ -114,7 +116,7 @@ const DimV: React.FC<DimVProps> = ({ y1, y2, xAnchor, xDim, label }) => {
         width={label.length * 6.2 + 6}
         height={13}
         rx={2}
-        fill="#eaf0f7"
+        fill="#d2dae3"
         fillOpacity={0.92}
       />
       <text
@@ -1076,12 +1078,16 @@ export const DuctOrthoViews: React.FC<DuctOrthoViewsProps> = ({
   };
 
   return (
-    <div className="relative w-full h-full bg-[#eaf0f7] overflow-hidden select-none">
+    <div className="relative w-full h-full bg-[#d2dae3] overflow-hidden select-none">
       <div className="pointer-events-none absolute top-1.5 left-2 z-10 px-1.5 py-0.5 rounded bg-white/90 border border-slate-300 text-[10px] font-mono font-semibold text-slate-700 tracking-wide">
         {VIEW_TITLES[view]}
       </div>
 
-      <svg viewBox={`0 0 ${VB_W} ${VB_H}`} className="w-full h-full block">
+      <svg
+        viewBox={`0 0 ${VB_W} ${VB_H}`}
+        preserveAspectRatio="xMidYMid meet"
+        className="w-full h-full block"
+      >
         <defs>
           <pattern id={`ortho-grid-${view}`} width="20" height="20" patternUnits="userSpaceOnUse">
             <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(148, 163, 184, 0.25)" strokeWidth="0.7" />

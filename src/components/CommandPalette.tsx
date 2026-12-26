@@ -269,7 +269,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     list.push({
       id: 'act-toggle-theme',
       group: 'Actions',
-      title: `Switch to ${isDark ? 'Light' : 'Dark'} Theme`,
+      title: `Switch to ${isDark ? 'Soft Grey' : 'Dark'} Theme`,
       icon: isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />,
       run: onToggleDark,
     });

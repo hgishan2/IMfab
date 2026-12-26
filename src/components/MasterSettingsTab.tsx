@@ -2214,6 +2214,88 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                   <span>Order Slit Cuts & Internal Holes Before Outer Contour</span>
                 </label>
               </div>
+
+              {/* Laser Engraving (TAG / Fitting Type / Size — Low-Power Surface Mark) */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Laser Engraving — Part Marking (DXF Layer ENGRAVE &amp; G-Code Pass 1)
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Marks each part with TAG, fitting type, and size using reduced laser power (not a deep cut) before through-cutting starts.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-fuchsia-700 dark:text-fuchsia-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fd.cncIncludeLaserEngrave ?? true}
+                      onChange={(e) =>
+                        updateFittingDefault('cncIncludeLaserEngrave', e.target.checked)
+                      }
+                      className="w-4 h-4 accent-fuchsia-600 rounded"
+                    />
+                    <span>Enable Laser Engraving</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Engrave Laser Power (%)
+                    </label>
+                    <NumericInput
+                      min={1}
+                      max={60}
+                      step={1}
+                      disabled={!(fd.cncIncludeLaserEngrave ?? true)}
+                      value={fd.cncEngravePowerPct ?? 20}
+                      onValueChange={(val) =>
+                        updateFittingDefault(
+                          'cncEngravePowerPct',
+                          Math.max(1, Math.min(60, val))
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Engrave Feed Rate (mm/min)
+                    </label>
+                    <NumericInput
+                      min={500}
+                      max={20000}
+                      step={100}
+                      disabled={!(fd.cncIncludeLaserEngrave ?? true)}
+                      value={fd.cncEngraveFeedRateMmMin ?? 6000}
+                      onValueChange={(val) =>
+                        updateFittingDefault('cncEngraveFeedRateMmMin', val)
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Max Engraved Text Height (mm)
+                    </label>
+                    <NumericInput
+                      min={6}
+                      max={40}
+                      step={1}
+                      disabled={!(fd.cncIncludeLaserEngrave ?? true)}
+                      value={fd.cncEngraveTextHeightMm ?? 16}
+                      onValueChange={(val) =>
+                        updateFittingDefault(
+                          'cncEngraveTextHeightMm',
+                          Math.max(6, Math.min(40, val))
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -2797,7 +2879,7 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                   Shop Display Theme
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Dark mode is recommended for CNC terminals and low-glare shop floor workstations.
+                  Switch between dark mode and a low-glare soft grey theme designed to reduce eye strain.
                 </p>
                 {onToggleDark && (
                   <button
@@ -2808,7 +2890,7 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     {isDark ? (
                       <>
                         <Sun className="w-3.5 h-3.5 text-amber-400" />
-                        Switch to Light Theme
+                        Switch to Soft Grey Theme
                       </>
                     ) : (
                       <>
