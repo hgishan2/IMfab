@@ -11,6 +11,7 @@ import {
   QuotationConfig,
   QuotationDefaultsConfig,
   SheetStockPreset,
+  WorkspaceLayoutConfig,
 } from '../types/duct';
 
 export interface FittingCatalogEntry {
@@ -525,6 +526,132 @@ export const DEFAULT_QUOTATION_DEFAULTS: QuotationDefaultsConfig = {
   notes: 'Fabrication per SMACNA / DW144 tolerances. Excludes site erection unless specified.',
 };
 
+export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayoutConfig = {
+  locked: false,
+  autoFitScreen: true,
+  browserWidthPx: 228,
+  inspectorWidthPx: 320,
+  viewportSplitPct: 56,
+  showBrowser: true,
+  showInspector: true,
+  density: 'compact',
+  uiScalePct: 100,
+  nestCanvasHeightPx: 520,
+};
+
+export function computeAutoFitLayout(
+  screenW: number,
+  screenH: number
+): Omit<WorkspaceLayoutConfig, 'locked'> {
+  const w = Math.max(960, screenW || 1440);
+  const h = Math.max(600, screenH || 900);
+
+  if (w < 1366) {
+    return {
+      autoFitScreen: true,
+      browserWidthPx: 188,
+      inspectorWidthPx: 268,
+      viewportSplitPct: 52,
+      showBrowser: true,
+      showInspector: true,
+      density: 'compact',
+      uiScalePct: 90,
+      nestCanvasHeightPx: Math.max(360, Math.min(540, Math.round(h * 0.54))),
+    };
+  }
+  if (w < 1680) {
+    return {
+      autoFitScreen: true,
+      browserWidthPx: 216,
+      inspectorWidthPx: 300,
+      viewportSplitPct: 55,
+      showBrowser: true,
+      showInspector: true,
+      density: 'compact',
+      uiScalePct: 95,
+      nestCanvasHeightPx: Math.max(420, Math.min(600, Math.round(h * 0.58))),
+    };
+  }
+  if (w < 2200) {
+    return {
+      autoFitScreen: true,
+      browserWidthPx: 236,
+      inspectorWidthPx: 332,
+      viewportSplitPct: 58,
+      showBrowser: true,
+      showInspector: true,
+      density: 'compact',
+      uiScalePct: 100,
+      nestCanvasHeightPx: Math.max(500, Math.min(680, Math.round(h * 0.62))),
+    };
+  }
+  // 2K / Ultrawide / 4K monitors
+  return {
+    autoFitScreen: true,
+    browserWidthPx: 276,
+    inspectorWidthPx: 384,
+    viewportSplitPct: 62,
+    showBrowser: true,
+    showInspector: true,
+    density: 'comfortable',
+    uiScalePct: 105,
+    nestCanvasHeightPx: Math.max(600, Math.min(820, Math.round(h * 0.64))),
+  };
+}
+
+export const SCREEN_LAYOUT_PRESETS: {
+  id: string;
+  label: string;
+  subtitle: string;
+  layout: Omit<WorkspaceLayoutConfig, 'locked' | 'autoFitScreen'>;
+}[] = [
+  {
+    id: 'laptop',
+    label: 'Laptop',
+    subtitle: '1366 × 768',
+    layout: {
+      browserWidthPx: 192,
+      inspectorWidthPx: 272,
+      viewportSplitPct: 52,
+      showBrowser: true,
+      showInspector: true,
+      density: 'compact',
+      uiScalePct: 92,
+      nestCanvasHeightPx: 420,
+    },
+  },
+  {
+    id: 'desktop-hd',
+    label: 'Full HD',
+    subtitle: '1920 × 1080',
+    layout: {
+      browserWidthPx: 232,
+      inspectorWidthPx: 324,
+      viewportSplitPct: 58,
+      showBrowser: true,
+      showInspector: true,
+      density: 'compact',
+      uiScalePct: 100,
+      nestCanvasHeightPx: 540,
+    },
+  },
+  {
+    id: 'widescreen',
+    label: '2K / 4K Wide',
+    subtitle: '2560 × 1440+',
+    layout: {
+      browserWidthPx: 276,
+      inspectorWidthPx: 384,
+      viewportSplitPct: 62,
+      showBrowser: true,
+      showInspector: true,
+      density: 'comfortable',
+      uiScalePct: 105,
+      nestCanvasHeightPx: 680,
+    },
+  },
+];
+
 export const FLANGE_ALLOWANCES: Record<string, { allowanceMm: number; label: string; description: string }> =
   Object.fromEntries(
     DEFAULT_FLANGE_PROFILES.map((f) => [
@@ -580,6 +707,7 @@ export const DEFAULT_SETTINGS: FabricationSettings = {
   fittingDefaults: DEFAULT_FITTING_DEFAULTS,
   flangeCollarSlit: DEFAULT_FLANGE_COLLAR_SLIT,
   quotationDefaults: DEFAULT_QUOTATION_DEFAULTS,
+  workspaceLayout: DEFAULT_WORKSPACE_LAYOUT,
 };
 
 export function getFlangeAllowanceMm(

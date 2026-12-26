@@ -16,6 +16,8 @@ import {
 } from './types/duct';
 import {
   DEFAULT_QUOTATION_CONFIG,
+  DEFAULT_WORKSPACE_LAYOUT,
+  computeAutoFitLayout,
   getFittingCatalogEntry,
   getFlangeAllowanceMm,
   getLockProfile,
@@ -58,6 +60,7 @@ import { SheetNestingTab } from './components/SheetNestingTab';
 import { CncExportTab } from './components/CncExportTab';
 import { MasterSettingsTab } from './components/MasterSettingsTab';
 import { QuotationPanel } from './components/QuotationPanel';
+import { CommandPalette } from './components/CommandPalette';
 
 export default function App() {
   const initialSnapshot = useMemo(() => getInitialLocalSnapshot(), []);
@@ -69,6 +72,7 @@ export default function App() {
   );
   const [activeTab, setActiveTab] = useState<WorkflowTab>('cutting-list');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [isDark, setIsDark] = useState<boolean>(initialSnapshot.isDark);
 
   const [jobs, setJobs] = useState<SavedJobRecord[]>([initialSnapshot.job]);
@@ -137,6 +141,136 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [isDark]);
+
+  // Scale UI cleanly via root rem fontSize (avoids CSS zoom breaking SVG getScreenCTM)
+  const uiScalePct = Math.max(
+    85,
+    Math.min(120, settings.workspaceLayout?.uiScalePct ?? DEFAULT_WORKSPACE_LAYOUT.uiScalePct)
+  );
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${(16 * uiScalePct) / 100}px`;
+    return () => {
+      document.documentElement.style.fontSize = '';
+    };
+  }, [uiScalePct]);
+
+  // Auto-adapt panel sizes to monitor dimensions when autoFitScreen is ON and layout is unlocked
+  const autoFitEnabled =
+    settings.workspaceLayout?.autoFitScreen ?? DEFAULT_WORKSPACE_LAYOUT.autoFitScreen;
+  const layoutLocked =
+    settings.workspaceLayout?.locked ?? DEFAULT_WORKSPACE_LAYOUT.locked;
+
+  useEffect(() => {
+    if (!idbReady || !autoFitEnabled || layoutLocked) return;
+    let rafId = 0;
+    const applyFit = () => {
+      const fit = computeAutoFitLayout(window.innerWidth, window.innerHeight);
+      setSettings((prev) => {
+        const cur = prev.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT;
+        if (cur.locked || !cur.autoFitScreen) return prev;
+        if (
+          cur.browserWidthPx === fit.browserWidthPx &&
+          cur.inspectorWidthPx === fit.inspectorWidthPx &&
+          cur.viewportSplitPct === fit.viewportSplitPct &&
+          cur.uiScalePct === fit.uiScalePct &&
+          cur.density === fit.density &&
+          cur.nestCanvasHeightPx === fit.nestCanvasHeightPx
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          workspaceLayout: {
+            ...cur,
+            ...fit,
+            showBrowser: cur.showBrowser,
+            showInspector: cur.showInspector,
+          },
+        };
+      });
+    };
+    applyFit();
+    const onResize = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(applyFit);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [idbReady, autoFitEnabled, layoutLocked]);
+
+  const handleToggleLayoutLock = () => {
+    setSettings((prev) => {
+      const cur = prev.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT;
+      return {
+        ...prev,
+        workspaceLayout: { ...cur, locked: !cur.locked },
+      };
+    });
+  };
+
+  const handleAutoFitLayout = () => {
+    const cur = settings.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT;
+    if (cur.locked) {
+      setBackupNotice({
+        type: 'err',
+        text: 'Layout is locked — unlock it first to auto-fit to this screen.',
+      });
+      return;
+    }
+    const fit = computeAutoFitLayout(window.innerWidth, window.innerHeight);
+    setSettings((prev) => ({
+      ...prev,
+      workspaceLayout: {
+        ...(prev.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT),
+        ...fit,
+      },
+    }));
+    setBackupNotice({
+      type: 'ok',
+      text: `Auto-fitted workspace to ${window.innerWidth}×${window.innerHeight} px (${fit.uiScalePct}% scale).`,
+    });
+  };
+
+  // Global CAMduct power-user keyboard shortcuts (Ctrl/Cmd+K, Alt+1..5, Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setSettingsOpen(false);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const simpleMap: Record<string, WorkflowTab> = {
+          '1': 'cutting-list',
+          '2': 'nesting',
+          '3': 'quotation',
+        };
+        const advMap: Record<string, WorkflowTab> = {
+          '1': 'takeoff',
+          '2': 'cutting-list',
+          '3': 'nesting',
+          '4': 'export',
+          '5': 'settings',
+        };
+        const target =
+          interfaceMode === 'simple' ? simpleMap[e.key] : advMap[e.key];
+        if (target) {
+          e.preventDefault();
+          setActiveTab(target);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [interfaceMode]);
 
   // Persist workspace metadata (activeJobId, interfaceMode, isDark) to IndexedDB
   useEffect(() => {
@@ -609,8 +743,10 @@ export default function App() {
   const seamAllowance = getLockProfile(settings.seamType, settings).femaleMm;
   const isSimple = interfaceMode === 'simple';
 
+  const isFullHeightTab = activeTab === 'cutting-list';
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <input
         ref={backupInputRef}
         type="file"
@@ -623,6 +759,7 @@ export default function App() {
         interfaceMode={interfaceMode}
         isOnline={isOnline}
         isDark={isDark}
+        layoutLocked={layoutLocked}
         jobs={jobs}
         activeJobId={activeJobId}
         guidelinesSummary={`${settings.maxDuctLengthMm}mm · +${flangeAllowance} · +${seamAllowance} · ${settings.defaultGauge}`}
@@ -631,17 +768,25 @@ export default function App() {
         onSelectJob={handleSelectJob}
         onCreateNewJob={handleCreateNewJob}
         onDeleteCurrentJob={handleDeleteCurrentJob}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
         onSwitchMode={handleSwitchMode}
         onOpenGuidelines={() => setSettingsOpen(true)}
         onToggleDark={() => setIsDark((d) => !d)}
+        onToggleLayoutLock={handleToggleLayoutLock}
         onDismissBackupNotice={() => setBackupNotice(null)}
         onPrimaryAction={() =>
           setActiveTab(isSimple ? 'quotation' : 'export')
         }
       />
 
-      {/* Main Active Step Viewport */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4">
+      {/* Full-Width Edge-to-Edge Active Step Viewport */}
+      <main
+        className={
+          isFullHeightTab
+            ? 'flex-1 min-h-0 w-full p-2 sm:p-2.5 lg:overflow-hidden flex flex-col'
+            : 'flex-1 min-h-0 w-full px-3 sm:px-5 py-3 lg:overflow-y-auto'
+        }
+      >
         {!isSimple && activeTab === 'takeoff' && (
           <DrawingTakeoffTab
             settings={settings}
@@ -673,6 +818,7 @@ export default function App() {
             onSaveItemLibraryEntry={handleSaveItemLibraryEntry}
             onDeleteItemLibraryEntry={handleDeleteItemLibraryEntry}
             onAddLibraryItemToJob={handleAddLibraryItemToJob}
+            onUpdateSettings={setSettings}
             onGoToNesting={() => setActiveTab('nesting')}
           />
         )}
@@ -761,6 +907,33 @@ export default function App() {
           setInterfaceMode('advanced');
           setActiveTab('settings');
         }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        interfaceMode={interfaceMode}
+        isDark={isDark}
+        layoutLocked={layoutLocked}
+        isManualNestActive={isManualActive}
+        items={items}
+        jobs={jobs}
+        activeJobId={activeJobId}
+        itemLibrary={itemLibrary}
+        customLibrary={customLibrary}
+        onSelectTab={setActiveTab}
+        onAddFitting={handleAddBlankItem}
+        onAddLibraryItem={handleAddLibraryItemToJob}
+        onAddCustomTemplate={(tpl) => handleAddCustomTemplateItem(tpl, 1)}
+        onSelectItem={setSelectedItemId}
+        onSelectJob={handleSelectJob}
+        onCreateNewJob={handleCreateNewJob}
+        onToggleDark={() => setIsDark((d) => !d)}
+        onToggleLayoutLock={handleToggleLayoutLock}
+        onAutoFitLayout={handleAutoFitLayout}
+        onSwitchMode={handleSwitchMode}
+        onResetAutoNest={handleResetAutoNest}
+        onExportJson={handleExportBackupJson}
       />
     </div>
   );

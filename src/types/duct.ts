@@ -110,6 +110,21 @@ export interface QuotationDefaultsConfig {
   notes: string;
 }
 
+export type WorkspaceDensity = 'compact' | 'comfortable' | 'spacious';
+
+export interface WorkspaceLayoutConfig {
+  locked: boolean;
+  autoFitScreen: boolean;
+  browserWidthPx: number;
+  inspectorWidthPx: number;
+  viewportSplitPct: number;
+  showBrowser: boolean;
+  showInspector: boolean;
+  density: WorkspaceDensity;
+  uiScalePct: number;
+  nestCanvasHeightPx: number;
+}
+
 export interface FittingGeometryDefaults {
   straightCollarMm: number;
   elbowThroatRadiusMm: number;
@@ -162,6 +177,7 @@ export interface FabricationSettings {
   fittingDefaults: FittingGeometryDefaults;
   flangeCollarSlit?: FlangeCollarSlitConfig;
   quotationDefaults?: QuotationDefaultsConfig;
+  workspaceLayout?: WorkspaceLayoutConfig;
 }
 
 export interface CustomDuctSnapshot {

@@ -1,13 +1,16 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  Lock,
+  Monitor,
   Moon,
   Plus,
   RotateCcw,
   Scissors,
   Sun,
   Trash2,
+  Unlock,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -26,11 +29,16 @@ import {
   QuotationDefaultsConfig,
   RotationMode,
   SheetStockPreset,
+  WorkspaceDensity,
+  WorkspaceLayoutConfig,
 } from '../types/duct';
 import {
   DEFAULT_FLANGE_COLLAR_SLIT,
   DEFAULT_QUOTATION_DEFAULTS,
   DEFAULT_SETTINGS,
+  DEFAULT_WORKSPACE_LAYOUT,
+  SCREEN_LAYOUT_PRESETS,
+  computeAutoFitLayout,
   getFlangeAllowanceMm,
 } from '../lib/constants';
 import { NumericInput } from './NumericInput';
@@ -115,8 +123,33 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
     settings.flangeCollarSlit ?? DEFAULT_FLANGE_COLLAR_SLIT;
   const quoteDefaults: QuotationDefaultsConfig =
     settings.quotationDefaults ?? DEFAULT_QUOTATION_DEFAULTS;
+  const layoutCfg: WorkspaceLayoutConfig =
+    settings.workspaceLayout ?? DEFAULT_WORKSPACE_LAYOUT;
   const fd: FittingGeometryDefaults = settings.fittingDefaults;
   const activeFlangeAllowMm = getFlangeAllowanceMm(settings.defaultFlangeType, settings);
+
+  const [screenSize, setScreenSize] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+
+  useEffect(() => {
+    const onResize = () => {
+      setScreenSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const updateLayoutCfg = (patch: Partial<WorkspaceLayoutConfig>) => {
+    onUpdateSettings({
+      ...settings,
+      workspaceLayout: {
+        ...layoutCfg,
+        ...patch,
+      },
+    });
+  };
 
   const flashNote = (msg: string) => {
     setStatusNote(msg);
@@ -559,8 +592,8 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
     },
     {
       id: 'workspace',
-      label: 'Workspace & Backups',
-      meta: `${interfaceMode === 'simple' ? 'Simple' : 'Advanced'} · ${isDark ? 'Dark' : 'Light'}`,
+      label: 'Layout & Workspace',
+      meta: `${layoutCfg.locked ? 'Locked' : 'Unlocked'} · ${layoutCfg.uiScalePct}%`,
     },
   ];
 
@@ -2389,16 +2422,338 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
           </div>
         )}
 
-        {/* 08. WORKSPACE, INTERFACE MODE & FULL BACKUPS */}
+        {/* 08. WORKSPACE, SCREEN LAYOUT, INTERFACE MODE & FULL BACKUPS */}
         {activeSection === 'workspace' && (
           <div className="space-y-5">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Workspace Preferences, Display Theme & Full Database Backups
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Switch between Simple / Advanced operator modes, toggle theme, or export/restore your full IndexedDB project library.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Screen Layout, Lockable Panel Sizes &amp; Workspace Backups
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Match the workspace to your monitor, customize every panel size, and lock the layout so operators cannot accidentally shift splitters.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300">
+                  <Monitor className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  {screenSize.w} × {screenSize.h} px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLocked = !layoutCfg.locked;
+                    updateLayoutCfg({ locked: nextLocked });
+                    flashNote(
+                      nextLocked
+                        ? 'Workspace layout locked.'
+                        : 'Workspace layout unlocked — drag splitters or edit sizes.'
+                    );
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                    layoutCfg.locked
+                      ? 'border-amber-400/80 bg-amber-50 dark:bg-amber-950/45 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                      : 'border-blue-600 bg-blue-600 hover:bg-blue-700 text-white'
+                  }`}
+                >
+                  {layoutCfg.locked ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5" />
+                      Locked — Click to Unlock
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      Unlocked — Lock Layout
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Screen Layout & Custom Panel Sizes Card */}
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Screen Presets
+                  </span>
+                  <button
+                    type="button"
+                    disabled={layoutCfg.locked}
+                    onClick={() => {
+                      const fit = computeAutoFitLayout(screenSize.w, screenSize.h);
+                      updateLayoutCfg({ ...fit, autoFitScreen: true });
+                      flashNote(`Auto-fitted layout for ${screenSize.w}×${screenSize.h} px.`);
+                    }}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded border transition-colors whitespace-nowrap ${
+                      layoutCfg.locked
+                        ? 'border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-60'
+                        : 'border-blue-500/70 bg-blue-50 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50'
+                    }`}
+                  >
+                    Auto-Fit This Screen
+                  </button>
+                  {SCREEN_LAYOUT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={layoutCfg.locked}
+                      onClick={() => {
+                        updateLayoutCfg({ ...preset.layout, autoFitScreen: false });
+                        flashNote(`Applied ${preset.label} (${preset.subtitle}) layout.`);
+                      }}
+                      className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+                        layoutCfg.locked
+                          ? 'border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-60'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {preset.label}{' '}
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        {preset.subtitle}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <label
+                  className={`inline-flex items-center gap-2 text-xs font-medium ${
+                    layoutCfg.locked
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-700 dark:text-slate-300 cursor-pointer'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={layoutCfg.locked}
+                    checked={layoutCfg.autoFitScreen}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        const fit = computeAutoFitLayout(screenSize.w, screenSize.h);
+                        updateLayoutCfg({ ...fit, autoFitScreen: true });
+                      } else {
+                        updateLayoutCfg({ autoFitScreen: false });
+                      }
+                    }}
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Auto-fit on screen resize</span>
+                </label>
+              </div>
+
+              {layoutCfg.locked && (
+                <div className="px-3 py-2 rounded border border-amber-300/70 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/35 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Layout is locked. Drag splitters, panel collapse toggles, and size controls are frozen until you click Unlock.
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {/* Interface Scale */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="layout-ui-scale" className="font-medium text-slate-700 dark:text-slate-300">
+                      Interface Scale
+                    </label>
+                    <span className="font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">
+                      {layoutCfg.uiScalePct}%
+                    </span>
+                  </div>
+                  <input
+                    id="layout-ui-scale"
+                    type="range"
+                    min={85}
+                    max={120}
+                    step={1}
+                    disabled={layoutCfg.locked}
+                    value={layoutCfg.uiScalePct}
+                    onChange={(e) =>
+                      updateLayoutCfg({
+                        autoFitScreen: false,
+                        uiScalePct: Math.max(85, Math.min(120, Number(e.target.value) || 100)),
+                      })
+                    }
+                    className="w-full accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>85% (Small)</span>
+                    <span>100%</span>
+                    <span>120% (Large)</span>
+                  </div>
+                </div>
+
+                {/* Table / Control Density */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Row &amp; Control Density
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md">
+                    {(['compact', 'comfortable', 'spacious'] as WorkspaceDensity[]).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        disabled={layoutCfg.locked}
+                        onClick={() => updateLayoutCfg({ autoFitScreen: false, density: d })}
+                        className={`py-1.5 text-[11px] font-medium rounded capitalize transition-colors ${
+                          layoutCfg.density === d
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Left Browser Width */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="layout-browser-w" className="font-medium text-slate-700 dark:text-slate-300">
+                      Item Browser Width
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <input
+                        type="checkbox"
+                        disabled={layoutCfg.locked}
+                        checked={layoutCfg.showBrowser}
+                        onChange={(e) => updateLayoutCfg({ showBrowser: e.target.checked })}
+                        className="accent-blue-600"
+                      />
+                      <span>Show</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="layout-browser-w"
+                      type="range"
+                      min={160}
+                      max={420}
+                      step={4}
+                      disabled={layoutCfg.locked || !layoutCfg.showBrowser}
+                      value={layoutCfg.browserWidthPx}
+                      onChange={(e) =>
+                        updateLayoutCfg({
+                          autoFitScreen: false,
+                          browserWidthPx: Math.max(160, Math.min(420, Number(e.target.value) || 228)),
+                        })
+                      }
+                      className="flex-1 accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                    <span className="w-14 text-right font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                      {layoutCfg.browserWidthPx} px
+                    </span>
+                  </div>
+                </div>
+
+                {/* Right Inspector Width */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="layout-inspector-w" className="font-medium text-slate-700 dark:text-slate-300">
+                      Inspector Width
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <input
+                        type="checkbox"
+                        disabled={layoutCfg.locked}
+                        checked={layoutCfg.showInspector}
+                        onChange={(e) => updateLayoutCfg({ showInspector: e.target.checked })}
+                        className="accent-blue-600"
+                      />
+                      <span>Show</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="layout-inspector-w"
+                      type="range"
+                      min={240}
+                      max={520}
+                      step={4}
+                      disabled={layoutCfg.locked || !layoutCfg.showInspector}
+                      value={layoutCfg.inspectorWidthPx}
+                      onChange={(e) =>
+                        updateLayoutCfg({
+                          autoFitScreen: false,
+                          inspectorWidthPx: Math.max(240, Math.min(520, Number(e.target.value) || 320)),
+                        })
+                      }
+                      className="flex-1 accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                    <span className="w-14 text-right font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                      {layoutCfg.inspectorWidthPx} px
+                    </span>
+                  </div>
+                </div>
+
+                {/* CAD Viewport / Table Split */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="layout-vp-split" className="font-medium text-slate-700 dark:text-slate-300">
+                      CAD Viewport Height
+                    </label>
+                    <span className="font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                      {layoutCfg.viewportSplitPct}%
+                    </span>
+                  </div>
+                  <input
+                    id="layout-vp-split"
+                    type="range"
+                    min={25}
+                    max={80}
+                    step={1}
+                    disabled={layoutCfg.locked}
+                    value={layoutCfg.viewportSplitPct}
+                    onChange={(e) =>
+                      updateLayoutCfg({
+                        autoFitScreen: false,
+                        viewportSplitPct: Math.max(25, Math.min(80, Number(e.target.value) || 56)),
+                      })
+                    }
+                    className="w-full accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>More Table (25%)</span>
+                    <span>More 3D (80%)</span>
+                  </div>
+                </div>
+
+                {/* Nesting Sheet Canvas Height */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="layout-nest-h" className="font-medium text-slate-700 dark:text-slate-300">
+                      Nesting Canvas Height
+                    </label>
+                    <span className="font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                      {layoutCfg.nestCanvasHeightPx} px
+                    </span>
+                  </div>
+                  <input
+                    id="layout-nest-h"
+                    type="range"
+                    min={320}
+                    max={900}
+                    step={10}
+                    disabled={layoutCfg.locked}
+                    value={layoutCfg.nestCanvasHeightPx}
+                    onChange={(e) =>
+                      updateLayoutCfg({
+                        autoFitScreen: false,
+                        nestCanvasHeightPx: Math.max(320, Math.min(900, Number(e.target.value) || 520)),
+                      })
+                    }
+                    className="w-full accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>320 px</span>
+                    <span>520 px</span>
+                    <span>900 px</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

@@ -1198,13 +1198,21 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
         }
         onMouseUp={interactive ? finishDrag : undefined}
         onMouseLeave={interactive ? finishDrag : undefined}
+        style={
+          interactive
+            ? {
+                height: `${Math.max(
+                  320,
+                  Math.min(900, settings.workspaceLayout?.nestCanvasHeightPx ?? 520)
+                )}px`,
+              }
+            : undefined
+        }
         className={`w-full block select-none ${
           interactive
-            ? dragPart
-              ? 'h-[470px] cursor-grabbing'
-              : panning
-                ? 'h-[470px] cursor-grabbing'
-                : 'h-[470px] cursor-grab'
+            ? dragPart || panning
+              ? 'cursor-grabbing'
+              : 'cursor-grab'
             : 'h-56'
         }`}
       >

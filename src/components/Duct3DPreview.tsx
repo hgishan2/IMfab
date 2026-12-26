@@ -55,6 +55,7 @@ interface Duct3DPreviewProps {
   item: DuctItem | null;
   settings: FabricationSettings;
   compact?: boolean;
+  fillHeight?: boolean;
 }
 
 function disposeObjectTree(root: THREE.Object3D) {
@@ -1151,6 +1152,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
   item,
   settings,
   compact = false,
+  fillHeight = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewLayout, setViewLayout] = useState<'quad' | '3d'>('quad');
@@ -1208,7 +1210,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererName);
 
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.domElement.style.display = 'block';
@@ -1284,15 +1286,30 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
 
     controls.addEventListener('change', requestRender);
 
+    let resizeRafId = 0;
+    let lastW = width;
+    let lastH = height;
+
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry || !renderer) return;
-      const nw = Math.max(200, Math.round(entry.contentRect.width));
-      const nh = Math.max(180, Math.round(entry.contentRect.height));
-      camera.aspect = nw / nh;
-      camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh);
-      requestRender();
+      const rawW = entry.contentRect.width;
+      const rawH = entry.contentRect.height;
+      if (rawW < 10 || rawH < 10) return;
+      const nw = Math.round(rawW);
+      const nh = Math.round(rawH);
+      if (nw === lastW && nh === lastH) return;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (!renderer) return;
+        lastW = nw;
+        lastH = nh;
+        camera.aspect = nw / nh;
+        camera.updateProjectionMatrix();
+        renderer.setSize(nw, nh, false);
+        requestRender();
+      });
     });
     ro.observe(el);
 
@@ -1300,6 +1317,7 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
 
     return () => {
       ro.disconnect();
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       if (rafId) cancelAnimationFrame(rafId);
       controls.removeEventListener('change', requestRender);
       controls.dispose();
@@ -1410,9 +1428,13 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
     : null;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col">
+    <div
+      className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col ${
+        fillHeight ? 'h-full min-h-[260px]' : ''
+      }`}
+    >
       {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Box className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
           <div className="min-w-0">
@@ -1509,9 +1531,19 @@ export const Duct3DPreview: React.FC<Duct3DPreviewProps> = ({
         className={
           viewLayout === 'quad'
             ? `grid grid-cols-1 md:grid-cols-2 grid-rows-2 gap-px bg-slate-300 dark:bg-slate-700 ${
-                compact ? 'h-[380px]' : 'h-[470px]'
+                fillHeight
+                  ? 'flex-1 min-h-0'
+                  : compact
+                    ? 'h-[380px]'
+                    : 'h-[470px]'
               }`
-            : `relative bg-[#eaf0f7] ${compact ? 'h-72' : 'h-96'}`
+            : `relative bg-[#eaf0f7] ${
+                fillHeight
+                  ? 'flex-1 min-h-0'
+                  : compact
+                    ? 'h-72'
+                    : 'h-96'
+              }`
         }
       >
         {/* Q1 Top-Left: TOP / PLAN Orthographic */}

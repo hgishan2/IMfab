@@ -229,9 +229,9 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   }, [nesting.sheets, settings]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* Top Section: CNC DXF & G-Code Post-Processor */}
-      <div className="no-print grid grid-cols-1 xl:grid-cols-12 gap-5">
+      <div className="no-print grid grid-cols-1 xl:grid-cols-12 gap-3">
         {/* Left: Toolpath Simulation + Code Preview */}
         <div className="xl:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">

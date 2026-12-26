@@ -92,6 +92,10 @@ export function normalizeSettings(
       ...DEFAULT_SETTINGS.quotationDefaults!,
       ...(raw.quotationDefaults ?? {}),
     },
+    workspaceLayout: {
+      ...DEFAULT_SETTINGS.workspaceLayout!,
+      ...(raw.workspaceLayout ?? {}),
+    },
   };
 }
 

@@ -7,11 +7,13 @@ import { generatePartDXF, triggerFileDownload } from '../lib/exporters';
 interface FlatPatternPreviewProps {
   item: DuctItem | null;
   settings: FabricationSettings;
+  fillHeight?: boolean;
 }
 
 export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
   item,
   settings,
+  fillHeight = false,
 }) => {
   const parts = useMemo(() => {
     if (!item) return [];
@@ -34,7 +36,11 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
 
   if (!item || !activePart) {
     return (
-      <div className="flex items-center justify-center h-96 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm text-slate-500 dark:text-slate-400">
+      <div
+        className={`flex items-center justify-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm text-slate-500 dark:text-slate-400 ${
+          fillHeight ? 'h-full min-h-[220px]' : 'h-96'
+        }`}
+      >
         Select a duct item from the Cutting List to inspect its unfolded 2D flat pattern.
       </div>
     );
@@ -59,14 +65,22 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
   };
 
   return (
-    <div className="flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+    <div
+      className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden ${
+        fillHeight ? 'h-full min-h-[240px]' : ''
+      }`}
+    >
       {/* Header & Part Selector Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            2D Flat Pattern Inspector — #{item.itemNo} {item.tagSystem} ({item.fittingType})
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 shrink-0 ${
+          fillHeight ? 'px-3 py-1.5' : 'px-4 py-3'
+        }`}
+      >
+        <div className="min-w-0">
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+            2D Flat Pattern — #{item.itemNo} {item.tagSystem} ({item.fittingType})
           </h3>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
             <span>Blank: {activePart.bboxWidth} × {activePart.bboxHeight} mm</span>
             {activePart.foldTypeLabel && (
               <>
@@ -213,7 +227,11 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
       </div>
 
       {/* Interactive 2D SVG CAD Viewport */}
-      <div className="relative bg-slate-950 select-none">
+      <div
+        className={`relative bg-slate-950 select-none ${
+          fillHeight ? 'flex-1 min-h-0 flex flex-col' : ''
+        }`}
+      >
         <svg
           viewBox={`${viewX} ${viewY} ${viewW} ${viewH}`}
           onMouseDown={(e) => {
@@ -229,7 +247,9 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
           }}
           onMouseUp={() => setDragging(false)}
           onMouseLeave={() => setDragging(false)}
-          className="w-full h-[380px] cursor-grab active:cursor-grabbing block"
+          className={`w-full cursor-grab active:cursor-grabbing block ${
+            fillHeight ? 'flex-1 min-h-0' : 'h-[380px]'
+          }`}
         >
           <defs>
             <pattern id="fp-grid" width="50" height="50" patternUnits="userSpaceOnUse">
@@ -438,7 +458,11 @@ export const FlatPatternPreview: React.FC<FlatPatternPreviewProps> = ({
         </svg>
 
         {/* Legend Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-2 bg-slate-900 border-t border-slate-800 text-xs text-slate-300 font-mono">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-300 font-mono shrink-0 ${
+            fillHeight ? 'px-3 py-1' : 'px-4 py-2 text-xs gap-4'
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-sky-400 inline-block" />
