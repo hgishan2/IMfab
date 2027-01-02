@@ -118,7 +118,7 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
               id: partId,
               tag: item.tagSystem,
               part: p.partName,
-              blank: `${Math.round(p.bboxWidth)}x${Math.round(p.bboxHeight)}`,
+              size: sizeBase,
               flange: item.flangeType,
               material: item.material ?? item.gauge,
             });
@@ -128,7 +128,7 @@ export const QrStickerSheet: React.FC<QrStickerSheetProps> = ({
               tagSystem: item.tagSystem,
               fittingType: fittingLabel,
               partLabel: p.partName,
-              sizeText: `Blank ${Math.round(p.bboxWidth)}×${Math.round(p.bboxHeight)} mm`,
+              sizeText: libEntry ? sizeBase : `${sizeBase} mm`,
               flangeType: item.flangeType,
               gaugeLabel: item.material ?? getGaugeSpec(item.gauge, settings).label,
               readinessNote,

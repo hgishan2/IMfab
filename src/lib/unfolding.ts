@@ -13,6 +13,7 @@ import {
 } from '../types/duct';
 import {
   DEFAULT_FLANGE_COLLAR_SLIT,
+  formatItemDuctSize,
   getFlangeAllowanceMm,
   getFlangeCornersPerEnd,
   getGaugeSpec,
@@ -459,6 +460,7 @@ function buildPart(
     bendLines: finalBendLines,
     cutSegments: cutSegments.length > 0 ? cutSegments : undefined,
     dimensions: norm.dimensions,
+    ductSizeLabel: formatItemDuctSize(item, 'engrave'),
     bboxWidth: norm.bboxWidth,
     bboxHeight: norm.bboxHeight,
     grossAreaMm2,

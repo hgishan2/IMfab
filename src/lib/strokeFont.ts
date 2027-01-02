@@ -196,7 +196,10 @@ export function buildPartMarkLines(
     part.partName && part.partName.length <= 16
       ? `${shortType}`
       : shortType;
-  const sizeLine = `${Math.round(widthMm)}x${Math.round(heightMm)}`;
+  const sizeLine =
+    part.ductSizeLabel && part.ductSizeLabel.trim().length > 0
+      ? part.ductSizeLabel.trim()
+      : `${Math.round(widthMm)}x${Math.round(heightMm)}`;
   return {
     tagLine,
     typeLine,

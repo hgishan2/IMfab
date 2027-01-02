@@ -42,6 +42,7 @@ interface TopNavProps {
 interface BottomWorkflowDockProps {
   activeTab: WorkflowTab;
   interfaceMode: InterfaceMode;
+  enableAiTakeoff?: boolean;
   projectTotals: {
     itemCount: number;
     totalParts: number;
@@ -94,7 +95,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   return (
     <header className="no-print sticky top-0 z-30 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-      <div className="w-full px-3 sm:px-4 h-12 flex items-center justify-between gap-2.5 overflow-x-auto no-scrollbar">
+      <div className="w-full px-3 sm:px-4 h-11 flex items-center justify-between gap-2.5 overflow-x-auto no-scrollbar">
         {/* Left: Brand + Active Job Switcher + Quick Command Launcher */}
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
           <button
@@ -320,16 +321,27 @@ export const TopNav: React.FC<TopNavProps> = ({
 export const BottomWorkflowDock: React.FC<BottomWorkflowDockProps> = ({
   activeTab,
   interfaceMode,
+  enableAiTakeoff = true,
   projectTotals,
   onSelectTab,
   onExportBackupJson,
   onTriggerImportJson,
 }) => {
-  const tabs = interfaceMode === 'simple' ? SIMPLE_TABS : ADVANCED_TABS;
+  const tabs =
+    interfaceMode === 'simple'
+      ? SIMPLE_TABS
+      : enableAiTakeoff
+        ? ADVANCED_TABS
+        : [
+            { id: 'cutting-list' as WorkflowTab, label: '1. Cutting List', keyHint: 'Alt+1' },
+            { id: 'nesting' as WorkflowTab, label: '2. Sheet Nesting', keyHint: 'Alt+2' },
+            { id: 'export' as WorkflowTab, label: '3. CNC & Quote', keyHint: 'Alt+3' },
+            { id: 'settings' as WorkflowTab, label: '4. Master Settings', keyHint: 'Alt+4' },
+          ];
 
   return (
     <footer className="no-print sticky bottom-0 z-30 shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-      <div className="w-full px-3 sm:px-4 h-10 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+      <div className="w-full px-3 sm:px-4 h-9 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
         {/* Bottom Workflow Navigation Tabs */}
         <nav
           aria-label="Workflow steps"
@@ -343,7 +355,7 @@ export const BottomWorkflowDock: React.FC<BottomWorkflowDockProps> = ({
                 type="button"
                 onClick={() => onSelectTab(tab.id)}
                 title={`${tab.label} (${tab.keyHint})`}
-                className={`relative px-2.5 sm:px-3 h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                className={`relative px-2.5 sm:px-3 h-9 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${
                   isActive
                     ? 'text-blue-600 dark:text-blue-400 font-semibold bg-blue-50/70 dark:bg-blue-950/35'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900'

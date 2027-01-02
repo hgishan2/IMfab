@@ -18,8 +18,8 @@ import {
   DEFAULT_QUOTATION_CONFIG,
   DEFAULT_SETTINGS,
   DEFAULT_WORKSPACE_LAYOUT,
+  buildNextDuctItemDraft,
   computeAutoFitLayout,
-  getFittingCatalogEntry,
   getFlangeAllowanceMm,
   getLockProfile,
 } from './lib/constants';
@@ -147,7 +147,7 @@ export default function App() {
 
   // Scale UI cleanly via root rem fontSize (avoids CSS zoom breaking SVG getScreenCTM)
   const uiScalePct = Math.max(
-    85,
+    70,
     Math.min(120, settings.workspaceLayout?.uiScalePct ?? DEFAULT_WORKSPACE_LAYOUT.uiScalePct)
   );
   useEffect(() => {
@@ -162,6 +162,14 @@ export default function App() {
     settings.workspaceLayout?.autoFitScreen ?? DEFAULT_WORKSPACE_LAYOUT.autoFitScreen;
   const layoutLocked =
     settings.workspaceLayout?.locked ?? DEFAULT_WORKSPACE_LAYOUT.locked;
+  const aiTakeoffEnabled = settings.fittingDefaults?.enableAiTakeoff ?? true;
+
+  // Redirect away from takeoff if it gets disabled in Master Settings
+  useEffect(() => {
+    if (!aiTakeoffEnabled && activeTab === 'takeoff') {
+      setActiveTab('cutting-list');
+    }
+  }, [aiTakeoffEnabled, activeTab]);
 
   useEffect(() => {
     if (!idbReady || !autoFitEnabled || layoutLocked) return;
@@ -256,13 +264,20 @@ export default function App() {
           '2': 'nesting',
           '3': 'quotation',
         };
-        const advMap: Record<string, WorkflowTab> = {
-          '1': 'takeoff',
-          '2': 'cutting-list',
-          '3': 'nesting',
-          '4': 'export',
-          '5': 'settings',
-        };
+        const advMap: Record<string, WorkflowTab> = aiTakeoffEnabled
+          ? {
+              '1': 'takeoff',
+              '2': 'cutting-list',
+              '3': 'nesting',
+              '4': 'export',
+              '5': 'settings',
+            }
+          : {
+              '1': 'cutting-list',
+              '2': 'nesting',
+              '3': 'export',
+              '4': 'settings',
+            };
         const target =
           interfaceMode === 'simple' ? simpleMap[e.key] : advMap[e.key];
         if (target) {
@@ -273,7 +288,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [interfaceMode]);
+  }, [interfaceMode, aiTakeoffEnabled]);
 
   // Persist workspace metadata (activeJobId, interfaceMode, isDark) to IndexedDB
   useEffect(() => {
@@ -342,30 +357,12 @@ export default function App() {
       projectDescription: cleanDesc,
       manufacturer: baseSettings.manufacturer ?? settings.manufacturer,
     };
-    const prefix = newSettings.fittingDefaults?.defaultTagPrefix || 'SA-01';
     const qDefaults = newSettings.quotationDefaults;
     const newJob: SavedJobRecord = {
       id: newId,
       name: cleanName,
       updatedAt: new Date().toISOString(),
-      items: [
-        {
-          id: `item-${Date.now()}`,
-          itemNo: 1,
-          tagSystem: `${prefix} Supply`,
-          fittingType: 'Straight Duct',
-          width1: 500,
-          depth1: 300,
-          width2: 500,
-          depth2: 300,
-          lengthOrRadius: newSettings.maxDuctLengthMm,
-          angle: 0,
-          flangeType: newSettings.defaultFlangeType,
-          gauge: newSettings.defaultGauge,
-          quantity: 1,
-          foldLayoutMode: newSettings.defaultFoldLayoutMode ?? 'auto',
-        },
-      ],
+      items: [],
       settings: newSettings,
       quote: {
         ...DEFAULT_QUOTATION_CONFIG,
@@ -379,15 +376,15 @@ export default function App() {
     setJobs((prev) => [newJob, ...prev]);
     setActiveJobId(newJob.id);
     setSettings(newJob.settings);
-    setItems(newJob.items);
+    setItems([]);
     setQuote(newJob.quote);
     setManualNestLayout(null);
-    setSelectedItemId(newJob.items[0]?.id ?? null);
+    setSelectedItemId(null);
     setNewJobModalOpen(false);
     void saveJobToIdb(newJob);
     setBackupNotice({
       type: 'ok',
-      text: `Created "${cleanName}"${cleanClient ? ` (${cleanClient})` : ''} in IndexedDB.`,
+      text: `Created empty job "${cleanName}"${cleanClient ? ` (${cleanClient})` : ''}.`,
     });
   };
 
@@ -635,49 +632,25 @@ export default function App() {
     setSelectedItemId(nextItem.id);
   };
 
+  const handleCommitDraftItem = (draft: DuctItem) => {
+    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const committed: DuctItem = {
+      ...draft,
+      id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      itemNo: maxNo + 1,
+    };
+    setItems((prevItems) => [...prevItems, committed]);
+    setSelectedItemId(committed.id);
+  };
+
   const handleAddBlankItem = (presetType?: FittingType) => {
     const targetType = presetType ?? 'Straight Duct';
     if (targetType === 'Custom DXF' && customLibrary.length > 0) {
       handleAddCustomTemplateItem(customLibrary[0], 1);
       return;
     }
-    const catalog = getFittingCatalogEntry(targetType);
-    const dp = catalog.defaultPatch;
-    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
-    const prefix = settings.fittingDefaults?.defaultTagPrefix || 'SA-01';
-    const isRoundElbow = targetType === 'Round Elbow';
-    const nextItem: DuctItem = {
-      id: `item-${Date.now()}`,
-      itemNo: maxNo + 1,
-      tagSystem: `${prefix} Supply`,
-      fittingType: targetType,
-      width1: dp.width1 ?? 500,
-      depth1: dp.depth1 ?? 300,
-      width2: dp.width2 ?? dp.width1 ?? 500,
-      depth2: dp.depth2 ?? dp.depth1 ?? 300,
-      lengthOrRadius:
-        targetType === 'Straight Duct' || targetType === 'Round Straight'
-          ? settings.maxDuctLengthMm
-          : (dp.lengthOrRadius ?? 450),
-      angle: dp.angle ?? 0,
-      offsetMm:
-        dp.offsetMm ??
-        (targetType === 'Offset'
-          ? (settings.fittingDefaults?.offsetDefaultMm ?? 250)
-          : undefined),
-      flangeType: settings.defaultFlangeType,
-      gauge: settings.defaultGauge,
-      quantity: 1,
-      foldLayoutMode:
-        targetType === 'Straight Duct'
-          ? (settings.defaultFoldLayoutMode ?? 'auto')
-          : undefined,
-      offsetDirection: dp.offsetDirection,
-      goreCount: isRoundElbow
-        ? (settings.fittingDefaults?.defaultGoreCount ?? dp.goreCount ?? 5)
-        : dp.goreCount,
-    };
-    setItems((prev) => [...prev, nextItem]);
+    const nextItem = buildNextDuctItemDraft(targetType, items, settings);
+    setItems((prevItems) => [...prevItems, nextItem]);
     setSelectedItemId(nextItem.id);
   };
 
@@ -757,7 +730,10 @@ export default function App() {
   const seamAllowance = getLockProfile(settings.seamType, settings).femaleMm;
   const isSimple = interfaceMode === 'simple';
 
-  const isFullHeightTab = activeTab === 'cutting-list';
+  const isFullHeightTab =
+    activeTab === 'cutting-list' ||
+    activeTab === 'nesting' ||
+    (aiTakeoffEnabled && activeTab === 'takeoff');
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -798,10 +774,10 @@ export default function App() {
         className={
           isFullHeightTab
             ? 'flex-1 min-h-0 w-full p-2 sm:p-2.5 lg:overflow-hidden flex flex-col'
-            : 'flex-1 min-h-0 w-full px-3 sm:px-5 py-3 lg:overflow-y-auto'
+            : 'flex-1 min-h-0 w-full px-3 sm:px-4 py-2.5 lg:overflow-y-auto'
         }
       >
-        {!isSimple && activeTab === 'takeoff' && (
+        {!isSimple && aiTakeoffEnabled && activeTab === 'takeoff' && (
           <DrawingTakeoffTab
             settings={settings}
             items={items}
@@ -823,6 +799,7 @@ export default function App() {
             itemLibrary={itemLibrary}
             onSelectItem={setSelectedItemId}
             onAddItem={handleAddBlankItem}
+            onCommitDraftItem={handleCommitDraftItem}
             onDuplicateItem={handleDuplicateItem}
             onUpdateItem={handleUpdateItem}
             onDeleteItem={handleDeleteItem}
@@ -904,6 +881,7 @@ export default function App() {
       <BottomWorkflowDock
         activeTab={activeTab}
         interfaceMode={interfaceMode}
+        enableAiTakeoff={aiTakeoffEnabled}
         projectTotals={projectTotals}
         onSelectTab={setActiveTab}
         onExportBackupJson={handleExportBackupJson}
@@ -927,6 +905,7 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         interfaceMode={interfaceMode}
+        enableAiTakeoff={aiTakeoffEnabled}
         isDark={isDark}
         layoutLocked={layoutLocked}
         isManualNestActive={isManualActive}

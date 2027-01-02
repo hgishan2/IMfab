@@ -2547,6 +2547,23 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <label className="sm:col-span-2 inline-flex items-center gap-2.5 px-3 py-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fd.enableAiTakeoff ?? true}
+                    onChange={(e) =>
+                      updateFittingDefault('enableAiTakeoff', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>
+                    Enable AI Drawing Takeoff Section{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      (Shows or hides the Takeoff tab in the workflow bar and Ctrl+K palette)
+                    </span>
+                  </span>
+                </label>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Default New Item / Takeoff Tag Prefix
@@ -2879,7 +2896,7 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                   <input
                     id="layout-ui-scale"
                     type="range"
-                    min={85}
+                    min={70}
                     max={120}
                     step={1}
                     disabled={layoutCfg.locked}
@@ -2887,14 +2904,14 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     onChange={(e) =>
                       updateLayoutCfg({
                         autoFitScreen: false,
-                        uiScalePct: Math.max(85, Math.min(120, Number(e.target.value) || 100)),
+                        uiScalePct: Math.max(70, Math.min(120, Number(e.target.value) || 80)),
                       })
                     }
                     className="w-full accent-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                   <div className="flex justify-between text-[10px] font-mono text-slate-400">
-                    <span>85% (Small)</span>
-                    <span>100%</span>
+                    <span>70% (Small)</span>
+                    <span>80% (Default)</span>
                     <span>120% (Large)</span>
                   </div>
                 </div>

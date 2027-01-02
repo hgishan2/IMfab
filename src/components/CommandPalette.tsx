@@ -42,6 +42,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   interfaceMode: InterfaceMode;
+  enableAiTakeoff?: boolean;
   isDark: boolean;
   layoutLocked?: boolean;
   isManualNestActive: boolean;
@@ -69,6 +70,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
   interfaceMode,
+  enableAiTakeoff = true,
   isDark,
   layoutLocked = false,
   isManualNestActive,
@@ -113,13 +115,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             { id: 'nesting', label: 'Sheet Nesting', key: 'Alt+2' },
             { id: 'quotation', label: 'Quotation', key: 'Alt+3' },
           ]
-        : [
-            { id: 'takeoff', label: 'Drawing Takeoff', key: 'Alt+1' },
-            { id: 'cutting-list', label: 'Cutting List Workbench', key: 'Alt+2' },
-            { id: 'nesting', label: 'Sheet Nesting', key: 'Alt+3' },
-            { id: 'export', label: 'CNC & Quote Export', key: 'Alt+4' },
-            { id: 'settings', label: 'Master Settings', key: 'Alt+5' },
-          ];
+        : enableAiTakeoff
+          ? [
+              { id: 'takeoff', label: 'Drawing Takeoff', key: 'Alt+1' },
+              { id: 'cutting-list', label: 'Cutting List Workbench', key: 'Alt+2' },
+              { id: 'nesting', label: 'Sheet Nesting', key: 'Alt+3' },
+              { id: 'export', label: 'CNC & Quote Export', key: 'Alt+4' },
+              { id: 'settings', label: 'Master Settings', key: 'Alt+5' },
+            ]
+          : [
+              { id: 'cutting-list', label: 'Cutting List Workbench', key: 'Alt+1' },
+              { id: 'nesting', label: 'Sheet Nesting', key: 'Alt+2' },
+              { id: 'export', label: 'CNC & Quote Export', key: 'Alt+3' },
+              { id: 'settings', label: 'Master Settings', key: 'Alt+4' },
+            ];
 
     for (const t of tabs) {
       list.push({

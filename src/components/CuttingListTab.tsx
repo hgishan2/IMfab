@@ -17,6 +17,7 @@ import {
   Sliders,
   Trash2,
   Unlock,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -34,7 +35,9 @@ import {
 import {
   CUSTOM_FITTING_TYPES,
   DEFAULT_WORKSPACE_LAYOUT,
+  buildNextDuctItemDraft,
   computeAutoFitLayout,
+  formatItemDuctSize,
   getFittingCatalogEntry,
   normalizeFittingType,
   RECTANGULAR_FITTING_TYPES,
@@ -42,12 +45,10 @@ import {
   ROUND_FITTING_TYPES,
 } from '../lib/constants';
 import {
+  buildDuctItemFromLibraryEntry,
   formatCategoryLabel,
-  formatCustomSpecsSummary,
   getReadinessLabel,
-  inferGaugeFromMaterial,
   isBoughtOutOrFreeIssue,
-  syncDuctItemEnvelopeFromSpecs,
 } from '../lib/itemLibrary';
 import { computeCornerRequirements, summarizeDuctItem } from '../lib/unfolding';
 import { FlatPatternPreview } from './FlatPatternPreview';
@@ -67,6 +68,7 @@ interface CuttingListTabProps {
   itemLibrary: ItemLibraryEntry[];
   onSelectItem: (id: string | null) => void;
   onAddItem: (presetType?: FittingType) => void;
+  onCommitDraftItem?: (item: DuctItem) => void;
   onDuplicateItem: (id: string) => void;
   onUpdateItem: (id: string, patch: Partial<DuctItem>) => void;
   onDeleteItem: (id: string) => void;
@@ -95,6 +97,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   itemLibrary,
   onSelectItem,
   onAddItem,
+  onCommitDraftItem,
   onDuplicateItem,
   onUpdateItem,
   onDeleteItem,
@@ -116,6 +119,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
   const [itemCatalogOpen, setItemCatalogOpen] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<'specs' | 'blanks'>('specs');
   const [activeDrag, setActiveDrag] = useState<DragHandle>(null);
+  const [draftItem, setDraftItem] = useState<DuctItem | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const centerColRef = useRef<HTMLDivElement>(null);
@@ -248,10 +252,13 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     });
   }, [items, searchQuery, fittingFilter, itemLibraryMap]);
 
-  const selectedItem = useMemo(
+  const selectedRowItem = useMemo(
     () => items.find((i) => i.id === selectedItemId) ?? items[0] ?? null,
     [items, selectedItemId]
   );
+
+  const isDraftPreview = draftItem !== null;
+  const activeItem = draftItem ?? selectedRowItem;
 
   // ArrowUp / ArrowDown quick job-row stepping (ignores active form inputs)
   useEffect(() => {
@@ -269,26 +276,27 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
       if (filteredItems.length === 0) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const idx = filteredItems.findIndex((it) => it.id === selectedItem?.id);
+        const idx = filteredItems.findIndex((it) => it.id === selectedRowItem?.id);
         const nextIdx =
           e.key === 'ArrowDown'
             ? (idx + 1) % filteredItems.length
             : (idx - 1 + filteredItems.length) % filteredItems.length;
+        setDraftItem(null);
         onSelectItem(filteredItems[nextIdx].id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [filteredItems, selectedItem?.id, onSelectItem]);
+  }, [filteredItems, selectedRowItem?.id, onSelectItem]);
 
   const selectedSpec = useMemo(
-    () => (selectedItem ? getFittingCatalogEntry(selectedItem.fittingType) : null),
-    [selectedItem]
+    () => (activeItem ? getFittingCatalogEntry(activeItem.fittingType) : null),
+    [activeItem]
   );
 
   const selectedLibraryEntry = useMemo(
-    () => (selectedItem?.lib_id ? itemLibraryMap.get(selectedItem.lib_id) ?? null : null),
-    [selectedItem, itemLibraryMap]
+    () => (activeItem?.lib_id ? itemLibraryMap.get(activeItem.lib_id) ?? null : null),
+    [activeItem, itemLibraryMap]
   );
 
   const itemSummaries = useMemo(() => {
@@ -299,7 +307,16 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
     return map;
   }, [items, settings]);
 
-  const selectedSummary = selectedItem ? itemSummaries.get(selectedItem.id) ?? null : null;
+  const draftSummary = useMemo(
+    () => (draftItem ? summarizeDuctItem(draftItem, settings) : null),
+    [draftItem, settings]
+  );
+
+  const activeSummary = isDraftPreview
+    ? draftSummary
+    : selectedRowItem
+      ? itemSummaries.get(selectedRowItem.id) ?? null
+      : null;
 
   const cornerSummary = useMemo(
     () => computeCornerRequirements(items, settings),
@@ -351,78 +368,89 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
       : customLibrary;
   }, [customLibrary, browserSearch]);
 
-  const handleFittingTypeChange = (row: DuctItem, nextTypeRaw: FittingType) => {
-    const nextType = normalizeFittingType(nextTypeRaw);
-    const entry = getFittingCatalogEntry(nextType);
-    const patch: Partial<DuctItem> = {
-      fittingType: nextType,
-    };
+  const ensureInspectorOpen = () => {
+    if (!showInspector && !isLocked && onUpdateSettings) {
+      onUpdateSettings({
+        ...settings,
+        workspaceLayout: { ...layout, showInspector: true },
+      });
+    }
+  };
 
-    if (entry.isRoundPrimary) {
-      patch.depth1 = row.width1;
+  const handleUpdateActiveItem = (patch: Partial<DuctItem>) => {
+    if (draftItem) {
+      setDraftItem((prev) => (prev ? { ...prev, ...patch } : prev));
+    } else if (selectedRowItem) {
+      onUpdateItem(selectedRowItem.id, patch);
     }
-    if (entry.isRoundSecondary) {
-      patch.depth2 = entry.usesSecondDim
-        ? Math.min(row.width1, row.width2 || Math.round(row.width1 * 0.7))
-        : row.width1;
-      patch.width2 = patch.depth2;
+  };
+
+  const handlePreviewFitting = (targetType: FittingType) => {
+    if (targetType === 'Custom DXF' && customLibrary.length > 0) {
+      handlePreviewCustomTemplate(customLibrary[0]);
+      return;
     }
-    if (!entry.usesSecondDim && !entry.isRoundPrimary) {
-      patch.width2 = row.width1;
-      patch.depth2 = row.depth1;
+    const next = buildNextDuctItemDraft(targetType, items, settings);
+    next.id = `draft-${Date.now()}`;
+    setDraftItem(next);
+    setInspectorTab('specs');
+    ensureInspectorOpen();
+  };
+
+  const handlePreviewLibraryItem = (entry: ItemLibraryEntry) => {
+    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const next = buildDuctItemFromLibraryEntry(entry, settings, maxNo + 1);
+    next.id = `draft-lib-${Date.now()}`;
+    setDraftItem(next);
+    setInspectorTab('specs');
+    ensureInspectorOpen();
+  };
+
+  const handlePreviewCustomTemplate = (tpl: CustomDuctTemplate) => {
+    const maxNo = items.reduce((m, i) => Math.max(m, i.itemNo), 0);
+    const w = Math.max(40, Math.round(tpl.bboxWidth));
+    const h = Math.max(40, Math.round(tpl.bboxHeight));
+    setDraftItem({
+      id: `draft-dxf-${Date.now()}`,
+      itemNo: maxNo + 1,
+      tagSystem: tpl.name.slice(0, 26) || 'Custom DXF',
+      fittingType: 'Custom DXF',
+      width1: w,
+      depth1: h,
+      width2: w,
+      depth2: h,
+      lengthOrRadius: Math.max(25, tpl.defaultDepthMm || 300),
+      angle: 0,
+      flangeType: tpl.defaultFlangeType || settings.defaultFlangeType,
+      gauge: tpl.defaultGauge || settings.defaultGauge,
+      quantity: 1,
+      notes: tpl.notes,
+      customData: {
+        templateId: tpl.id,
+        name: tpl.name,
+        outerContour: tpl.outerContour,
+        bendLines: tpl.bendLines,
+        bboxWidth: tpl.bboxWidth,
+        bboxHeight: tpl.bboxHeight,
+      },
+    });
+    setInspectorTab('specs');
+    ensureInspectorOpen();
+  };
+
+  const handleCommitDraft = () => {
+    if (!draftItem) return;
+    if (onCommitDraftItem) {
+      onCommitDraftItem(draftItem);
+    } else {
+      onAddItem(draftItem.fittingType);
     }
-    if (entry.defaultPatch.angle !== undefined) {
-      patch.angle = entry.defaultPatch.angle;
-    } else if (!entry.usesAngle) {
-      patch.angle = 0;
-    }
-    if (nextType === 'Radius Elbow' || nextType === 'Round Elbow') {
-      patch.lengthOrRadius = Math.max(150, entry.defaultPatch.lengthOrRadius ?? 300);
-    } else if (nextType === 'End Cap' || nextType === 'Round End Cap') {
-      patch.lengthOrRadius = entry.defaultPatch.lengthOrRadius ?? 35;
-    } else if (
-      nextType === 'Square-to-Round' ||
-      nextType === 'Round Reducer' ||
-      nextType === 'Branch / Shoe' ||
-      nextType === 'Round Saddle Tap' ||
-      nextType === 'Round Tee / Lateral'
-    ) {
-      patch.lengthOrRadius = entry.defaultPatch.lengthOrRadius ?? 400;
-    } else if (nextType === 'Straight Duct' || nextType === 'Round Straight') {
-      if (row.lengthOrRadius < 250) {
-        patch.lengthOrRadius = settings.maxDuctLengthMm;
-      }
-    }
-    if (entry.usesGoreCount && !row.goreCount) {
-      patch.goreCount = settings.fittingDefaults?.defaultGoreCount ?? 5;
-    }
-    if (entry.usesOffsetDir && !row.offsetDirection) {
-      patch.offsetDirection = 'horizontal';
-    }
-    if (entry.usesOffsetDim) {
-      patch.offsetMm =
-        typeof row.offsetMm === 'number' && Number.isFinite(row.offsetMm)
-          ? row.offsetMm
-          : settings.fittingDefaults?.offsetDefaultMm ?? 250;
-      patch.angle = 0;
-    }
-    if (entry.category === 'round' && row.flangeType === 'TDC/TDF') {
-      patch.flangeType = 'Raw Edge';
-    }
-    if (nextType === 'Concentric Reducer') {
-      patch.eccentricAlign = 'centered';
-    } else if (nextType === 'Eccentric Reducer') {
-      patch.eccentricAlign =
-        row.eccentricAlign && row.eccentricAlign !== 'centered'
-          ? row.eccentricAlign
-          : 'bottom-left-flat';
-    } else if (nextType === 'Round Reducer') {
-      patch.eccentricAlign =
-        row.eccentricAlign && row.eccentricAlign !== 'centered'
-          ? 'bottom-flat'
-          : 'centered';
-    }
-    onUpdateItem(row.id, patch);
+    setDraftItem(null);
+  };
+
+  const handleSelectRow = (id: string) => {
+    setDraftItem(null);
+    onSelectItem(id);
   };
 
   return (
@@ -510,19 +538,25 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
             </div>
           </div>
 
-          {/* 1-Click Fitting Grid */}
+          {/* Preview-Then-Add Fitting Grid */}
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
             {browserCategory === 'rect' && (
               <div className="grid grid-cols-2 lg:grid-cols-2 gap-1.5">
                 {filteredBrowserRect.map((ft) => {
                   const spec = getFittingCatalogEntry(ft);
+                  const isPreviewing =
+                    isDraftPreview && !draftItem?.lib_id && draftItem?.fittingType === ft;
                   return (
                     <button
                       key={ft}
                       type="button"
-                      onClick={() => onAddItem(ft)}
-                      title={`1-click add: ${spec.shortLabel} — ${spec.description}`}
-                      className="group flex flex-col items-center justify-center gap-1 p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 transition-colors text-center"
+                      onClick={() => handlePreviewFitting(ft)}
+                      title={`Preview: ${spec.shortLabel} — ${spec.description}`}
+                      className={`group flex flex-col items-center justify-center gap-1 p-2 rounded border transition-colors text-center ${
+                        isPreviewing
+                          ? 'border-blue-600 ring-1 ring-blue-500/40 bg-blue-50 dark:bg-blue-950/50'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                      }`}
                     >
                       <FittingGlyph
                         type={ft}
@@ -541,13 +575,19 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 {filteredBrowserRound.map((ft) => {
                   const spec = getFittingCatalogEntry(ft);
+                  const isPreviewing =
+                    isDraftPreview && !draftItem?.lib_id && draftItem?.fittingType === ft;
                   return (
                     <button
                       key={ft}
                       type="button"
-                      onClick={() => onAddItem(ft)}
-                      title={`1-click add: ${spec.shortLabel} — ${spec.description}`}
-                      className="group flex flex-col items-center justify-center gap-1 p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-cyan-500 hover:bg-cyan-50/60 dark:hover:bg-cyan-950/35 transition-colors text-center"
+                      onClick={() => handlePreviewFitting(ft)}
+                      title={`Preview: ${spec.shortLabel} — ${spec.description}`}
+                      className={`group flex flex-col items-center justify-center gap-1 p-2 rounded border transition-colors text-center ${
+                        isPreviewing
+                          ? 'border-cyan-600 ring-1 ring-cyan-500/40 bg-cyan-50 dark:bg-cyan-950/45'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-cyan-500 hover:bg-cyan-50/60 dark:hover:bg-cyan-950/35'
+                      }`}
                     >
                       <FittingGlyph
                         type={ft}
@@ -564,32 +604,39 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
 
             {browserCategory === 'lib' && (
               <div className="space-y-1.5">
-                {filteredBrowserLib.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => onAddLibraryItemToJob(entry)}
-                    className="w-full text-left px-2.5 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-blue-500 hover:bg-blue-50/60 dark:hover:bg-blue-950/35 transition-colors"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                        {entry.code}
-                      </span>
-                      {entry.has_bought_out_parts && (
-                        <PackageCheck
-                          className="w-3 h-3 text-amber-500 shrink-0"
-                          aria-label="Requires bought-out parts"
-                        />
-                      )}
-                    </div>
-                    <div className="text-[11px] font-medium text-slate-800 dark:text-slate-100 leading-tight mt-0.5 truncate">
-                      {entry.name}
-                    </div>
-                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {entry.default_material}
-                    </div>
-                  </button>
-                ))}
+                {filteredBrowserLib.map((entry) => {
+                  const isPreviewing = isDraftPreview && draftItem?.lib_id === entry.id;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => handlePreviewLibraryItem(entry)}
+                      className={`w-full text-left px-2.5 py-2 rounded border transition-colors ${
+                        isPreviewing
+                          ? 'border-blue-600 ring-1 ring-blue-500/40 bg-blue-50 dark:bg-blue-950/45'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-blue-500 hover:bg-blue-50/60 dark:hover:bg-blue-950/35'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                          {entry.code}
+                        </span>
+                        {entry.has_bought_out_parts && (
+                          <PackageCheck
+                            className="w-3 h-3 text-amber-500 shrink-0"
+                            aria-label="Requires bought-out parts"
+                          />
+                        )}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-800 dark:text-slate-100 leading-tight mt-0.5 truncate">
+                        {entry.name}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {entry.default_material}
+                      </div>
+                    </button>
+                  );
+                })}
                 {filteredBrowserLib.length === 0 && (
                   <div className="text-[11px] text-slate-500 text-center py-4">
                     No matching catalog items.
@@ -600,21 +647,29 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
 
             {browserCategory === 'dxf' && (
               <div className="space-y-1.5">
-                {filteredBrowserDxf.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => onAddCustomTemplateItem(tpl, 1)}
-                    className="w-full text-left px-2.5 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/35 transition-colors"
-                  >
-                    <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
-                      {tpl.name}
-                    </div>
-                    <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
-                      {Math.round(tpl.bboxWidth)}×{Math.round(tpl.bboxHeight)} mm
-                    </div>
-                  </button>
-                ))}
+                {filteredBrowserDxf.map((tpl) => {
+                  const isPreviewing =
+                    isDraftPreview && draftItem?.customData?.templateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handlePreviewCustomTemplate(tpl)}
+                      className={`w-full text-left px-2.5 py-2 rounded border transition-colors ${
+                        isPreviewing
+                          ? 'border-emerald-600 ring-1 ring-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/45'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/35'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {tpl.name}
+                      </div>
+                      <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+                        {Math.round(tpl.bboxWidth)}×{Math.round(tpl.bboxHeight)} mm
+                      </div>
+                    </button>
+                  );
+                })}
                 {filteredBrowserDxf.length === 0 && (
                   <div className="text-[11px] text-slate-500 text-center py-4 px-2">
                     No saved DXF templates yet. Upload one below.
@@ -743,15 +798,6 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onAddItem('Straight Duct')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Duct
-            </button>
-
-            <button
-              type="button"
               onClick={onGoToNesting}
               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors whitespace-nowrap shrink-0"
             >
@@ -804,21 +850,21 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         </div>
 
         {/* Interactive CAD Viewport Area */}
-        {viewportMode !== 'table' && selectedItem && (
+        {viewportMode !== 'table' && activeItem && (
           <div className="lg:h-[var(--vp-split)] lg:shrink-0 lg:min-h-[180px] min-h-[300px] overflow-hidden flex flex-col">
             {viewportMode === '3d' && (
-              <Duct3DPreview item={selectedItem} settings={settings} fillHeight />
+              <Duct3DPreview item={activeItem} settings={settings} fillHeight />
             )}
             {viewportMode === '2d' && (
-              <FlatPatternPreview item={selectedItem} settings={settings} fillHeight />
+              <FlatPatternPreview item={activeItem} settings={settings} fillHeight />
             )}
             {viewportMode === 'split' && (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-2 h-full min-h-0">
                 <div className="min-h-[280px] lg:min-h-0 h-full overflow-hidden">
-                  <Duct3DPreview item={selectedItem} settings={settings} fillHeight compact />
+                  <Duct3DPreview item={activeItem} settings={settings} fillHeight compact />
                 </div>
                 <div className="min-h-[280px] lg:min-h-0 h-full overflow-hidden">
-                  <FlatPatternPreview item={selectedItem} settings={settings} fillHeight />
+                  <FlatPatternPreview item={activeItem} settings={settings} fillHeight />
                 </div>
               </div>
             )}
@@ -826,7 +872,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         )}
 
         {/* Center Horizontal Drag Splitter (Desktop only) */}
-        {viewportMode !== 'table' && selectedItem && (
+        {viewportMode !== 'table' && activeItem && (
           <div
             role={isLocked ? undefined : 'separator'}
             aria-orientation={isLocked ? undefined : 'horizontal'}
@@ -874,10 +920,15 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
         >
           {/* Compact Table Filter Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0">
-            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-              Job Contents ({filteredItems.length}/{items.length})
-              <span className="hidden xl:inline ml-2 text-[11px] font-normal text-slate-400">
-                Use ↑↓ arrows to step items
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+              <span>Job Contents ({filteredItems.length}/{items.length})</span>
+              {isDraftPreview && (
+                <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-800 px-1.5 py-0.5 rounded">
+                  Preview open
+                </span>
+              )}
+              <span className="hidden xl:inline text-[11px] font-normal text-slate-400">
+                Click row to edit · ↑↓ step
               </span>
             </div>
 
@@ -931,377 +982,91 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
             </div>
           </div>
 
-          {/* Scrollable Spreadsheet Body */}
+          {/* Scrollable Ultra-Compact Job Contents Table (Qty + Delete only) */}
           {items.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-10 px-6 text-center gap-2">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                Job is empty — click any fitting in the Item Browser on the left to add instantly.
+            <div className="flex-1 flex flex-col items-center justify-center py-8 px-6 text-center gap-2">
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Job is empty — select a fitting in the Item Browser to preview it, edit details on the right, then click <span className="font-semibold">Add Item</span>.
               </p>
               <button
                 type="button"
-                onClick={() => onAddItem('Straight Duct')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded"
+                onClick={() => handlePreviewFitting('Straight Duct')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Add First Straight Duct
+                Preview Straight Duct
               </button>
             </div>
           ) : (
             <div className="flex-1 min-h-0 overflow-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse table-fixed">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 shadow-[0_1px_0_0_rgba(148,163,184,0.2)]">
                   <tr className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    <th className="py-1.5 px-2 whitespace-nowrap">#</th>
-                    <th className="py-1.5 px-2 whitespace-nowrap">Tag / System</th>
-                    <th className="py-1.5 px-2 whitespace-nowrap">Fitting / Item</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">W1/Ø1</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">D1</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">W2/Ø2</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">D2</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">Len/R</th>
-                    {!simpleMode && (
-                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">Ang/Off</th>
-                    )}
-                    <th className="py-1.5 px-1.5 whitespace-nowrap">Flange</th>
-                    <th className="py-1.5 px-1.5 whitespace-nowrap">Ga</th>
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">Qty</th>
-                    <th className="py-1.5 px-1.5 whitespace-nowrap">Blank &amp; Fold</th>
-                    {!simpleMode && (
-                      <th className="py-1.5 px-1.5 text-right whitespace-nowrap">Pcs</th>
-                    )}
-                    <th className="py-1.5 px-1.5 text-right whitespace-nowrap">kg</th>
-                    <th className="py-1.5 px-2 text-right whitespace-nowrap">Actions</th>
+                    <th className="py-1 px-2 w-10 whitespace-nowrap">#</th>
+                    <th className="py-1 px-2 w-[20%] whitespace-nowrap">Tag</th>
+                    <th className="py-1 px-2 w-[23%] whitespace-nowrap">Item</th>
+                    <th className="py-1 px-2 whitespace-nowrap">Size (mm)</th>
+                    <th className="py-1 px-2 w-28 whitespace-nowrap hidden md:table-cell">Flange / Ga</th>
+                    <th className="py-1 px-1.5 w-16 text-right whitespace-nowrap">Qty</th>
+                    <th className="py-1 px-2 w-14 text-right whitespace-nowrap hidden sm:table-cell">kg</th>
+                    <th className="py-1 px-2 w-10 text-right whitespace-nowrap">Del</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px]">
                   {filteredItems.map((row) => {
-                    const isSelected = selectedItem?.id === row.id;
+                    const isSelected = !isDraftPreview && selectedRowItem?.id === row.id;
                     const summary = itemSummaries.get(row.id);
                     const entry = getFittingCatalogEntry(row.fittingType);
                     const libEntry = row.lib_id ? itemLibraryMap.get(row.lib_id) ?? null : null;
-                    const specSummary = libEntry ? formatCustomSpecsSummary(row, libEntry) : '';
                     const readinessLabel = getReadinessLabel(row, libEntry);
+                    const itemLabel = libEntry
+                      ? `${libEntry.code} · ${libEntry.name}`
+                      : row.fittingType === 'Custom DXF' && row.customData?.name
+                        ? row.customData.name
+                        : entry.shortLabel;
+                    const sizeDisplay = formatItemDuctSize(row, 'sticker');
 
                     return (
                       <tr
                         key={row.id}
-                        onClick={() => onSelectItem(row.id)}
+                        onClick={() => handleSelectRow(row.id)}
+                        title={`Click to edit Item #${row.itemNo} in Properties Inspector`}
                         className={`${rowHeightClass} cursor-pointer transition-colors ${
                           isSelected
                             ? 'bg-blue-50 dark:bg-blue-950/45'
                             : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                         }`}
                       >
-                        <td className={`px-2 ${cellPadYClass} font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200`}>
+                        <td className={`px-2 ${cellPadYClass} font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap`}>
+                          {row.itemNo}
+                        </td>
+                        <td className={`px-2 ${cellPadYClass} text-slate-800 dark:text-slate-200 truncate`}>
+                          {row.tagSystem || '—'}
+                        </td>
+                        <td className={`px-2 ${cellPadYClass} truncate`}>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {itemLabel}
+                            </span>
+                            {readinessLabel && (
+                              <span
+                                title={readinessLabel}
+                                className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                              />
+                            )}
+                          </div>
+                        </td>
+                        <td className={`px-2 ${cellPadYClass} font-mono tabular-nums text-slate-700 dark:text-slate-300 truncate`}>
+                          {sizeDisplay}
+                        </td>
+                        <td className={`px-2 ${cellPadYClass} text-slate-500 dark:text-slate-400 truncate hidden md:table-cell`}>
+                          {row.flangeType} · <span className="font-mono">{row.gauge}</span>
+                        </td>
+                        <td className={`px-1.5 ${cellPadYClass} text-right`}>
                           <input
                             type="number"
                             min={1}
-                            value={row.itemNo}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              onUpdateItem(row.id, {
-                                itemNo: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
-                            aria-label={`Item number for ${row.tagSystem}`}
-                            className="w-9 px-1 py-0.5 font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                          />
-                        </td>
-
-                        <td className="px-2 py-0.5">
-                          <input
-                            type="text"
-                            value={row.tagSystem}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => onUpdateItem(row.id, { tagSystem: e.target.value })}
-                            aria-label={`Tag system for item ${row.itemNo}`}
-                            className="w-24 px-1 py-0.5 text-xs font-medium rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
-                          />
-                        </td>
-
-                        <td className="px-2 py-0.5">
-                          <select
-                            value={libEntry ? `lib:${libEntry.id}` : entry.type}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val.startsWith('lib:')) {
-                                const nextLib = itemLibraryMap.get(val.slice(4));
-                                if (nextLib) {
-                                  const nextSpecs = { ...nextLib.default_specs };
-                                  const env = syncDuctItemEnvelopeFromSpecs(
-                                    nextLib,
-                                    nextSpecs,
-                                    settings
-                                  );
-                                  onUpdateItem(row.id, {
-                                    lib_id: nextLib.id,
-                                    material: nextLib.default_material,
-                                    gauge: inferGaugeFromMaterial(
-                                      nextLib.default_material,
-                                      settings
-                                    ),
-                                    custom_specs: nextSpecs,
-                                    ...env,
-                                  });
-                                }
-                                return;
-                              }
-                              if (row.lib_id) {
-                                onUpdateItem(row.id, {
-                                  lib_id: undefined,
-                                  custom_specs: undefined,
-                                });
-                              }
-                              handleFittingTypeChange(row, val as FittingType);
-                            }}
-                            aria-label={`Fitting type for item ${row.itemNo}`}
-                            className="w-36 px-1 py-0.5 text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent text-slate-800 dark:text-slate-100 focus:outline-none"
-                          >
-                            <optgroup label="Rectangular & Transitions">
-                              {RECTANGULAR_FITTING_TYPES.map((ft) => (
-                                <option key={ft} value={ft} className="bg-white dark:bg-slate-950">
-                                  {ft}
-                                </option>
-                              ))}
-                            </optgroup>
-                            <optgroup label="Round & Spiral">
-                              {ROUND_FITTING_TYPES.map((ft) => (
-                                <option key={ft} value={ft} className="bg-white dark:bg-slate-950">
-                                  {ft}
-                                </option>
-                              ))}
-                            </optgroup>
-                            <optgroup label="Specialized Item Library">
-                              {itemLibrary.map((lib) => (
-                                <option
-                                  key={lib.id}
-                                  value={`lib:${lib.id}`}
-                                  className="bg-white dark:bg-slate-950"
-                                >
-                                  {lib.code} — {lib.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                            {row.fittingType === 'Custom DXF' && !libEntry && (
-                              <optgroup label="Custom DXF">
-                                <option value="Custom DXF" className="bg-white dark:bg-slate-950">
-                                  {row.customData?.name
-                                    ? `DXF: ${row.customData.name}`
-                                    : 'Custom DXF'}
-                                </option>
-                              </optgroup>
-                            )}
-                          </select>
-                          {libEntry && (specSummary || readinessLabel) && (
-                            <div className="pl-1 max-w-44 truncate text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                              {readinessLabel && (
-                                <span className="text-amber-600 dark:text-amber-400 font-sans font-medium mr-1">
-                                  [{readinessLabel}]
-                                </span>
-                              )}
-                              {specSummary}
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          <NumericInput
-                            min={25}
                             max={5000}
-                            step={1}
-                            value={row.width1}
-                            onClick={(e) => e.stopPropagation()}
-                            onValueChange={(val) =>
-                              onUpdateItem(
-                                row.id,
-                                entry.isRoundPrimary
-                                  ? { width1: val, depth1: val }
-                                  : { width1: val }
-                              )
-                            }
-                            aria-label={`${entry.w1Label} for item ${row.itemNo}`}
-                            className="w-14 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                          />
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          {entry.isRoundPrimary ? (
-                            <span className="inline-block w-12 text-right font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                              Ø{row.width1}
-                            </span>
-                          ) : (
-                            <NumericInput
-                              min={25}
-                              max={5000}
-                              step={1}
-                              value={row.depth1}
-                              onClick={(e) => e.stopPropagation()}
-                              onValueChange={(val) => onUpdateItem(row.id, { depth1: val })}
-                              aria-label={`${entry.d1Label} for item ${row.itemNo}`}
-                              className="w-14 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                            />
-                          )}
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          <NumericInput
-                            min={25}
-                            max={5000}
-                            step={1}
-                            disabled={!entry.usesSecondDim}
-                            value={row.width2}
-                            onClick={(e) => e.stopPropagation()}
-                            onValueChange={(val) =>
-                              onUpdateItem(
-                                row.id,
-                                entry.isRoundSecondary
-                                  ? { width2: val, depth2: val }
-                                  : { width2: val }
-                              )
-                            }
-                            aria-label={`${entry.w2Label} for item ${row.itemNo}`}
-                            className={`w-14 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
-                              entry.usesSecondDim
-                                ? 'hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent'
-                                : 'text-slate-400 dark:text-slate-600 bg-transparent cursor-not-allowed'
-                            }`}
-                          />
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          {entry.isRoundSecondary || !entry.usesSecondDim ? (
-                            <span className="inline-block w-12 text-right font-mono text-[11px] text-slate-400 dark:text-slate-600">
-                              {entry.usesSecondDim && entry.isRoundSecondary
-                                ? `Ø${row.width2}`
-                                : '—'}
-                            </span>
-                          ) : (
-                            <NumericInput
-                              min={25}
-                              max={5000}
-                              step={1}
-                              value={row.depth2}
-                              onClick={(e) => e.stopPropagation()}
-                              onValueChange={(val) => onUpdateItem(row.id, { depth2: val })}
-                              aria-label={`${entry.d2Label} for item ${row.itemNo}`}
-                              className="w-14 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                            />
-                          )}
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          <NumericInput
-                            min={10}
-                            max={5000}
-                            step={1}
-                            value={row.lengthOrRadius}
-                            onClick={(e) => e.stopPropagation()}
-                            onValueChange={(val) => onUpdateItem(row.id, { lengthOrRadius: val })}
-                            aria-label={`${entry.lenLabel} for item ${row.itemNo}`}
-                            className="w-14 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                          />
-                        </td>
-
-                        {!simpleMode && (
-                          <td className="px-1.5 py-0.5 text-right">
-                            {entry.usesOffsetDim ? (
-                              <NumericInput
-                                min={0}
-                                max={5000}
-                                step={1}
-                                value={resolveOffsetDimensionMm(
-                                  row,
-                                  settings.fittingDefaults?.offsetDefaultMm ?? 250
-                                )}
-                                onClick={(e) => e.stopPropagation()}
-                                onValueChange={(val) =>
-                                  onUpdateItem(row.id, { offsetMm: val, angle: 0 })
-                                }
-                                aria-label={`Offset mm for item ${row.itemNo}`}
-                                className="w-12 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
-                              />
-                            ) : (
-                              <NumericInput
-                                min={0}
-                                max={180}
-                                step={1}
-                                disabled={!entry.usesAngle}
-                                value={row.angle}
-                                onClick={(e) => e.stopPropagation()}
-                                onValueChange={(val) => onUpdateItem(row.id, { angle: val })}
-                                aria-label={`Angle for item ${row.itemNo}`}
-                                className={`w-11 px-1 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-transparent focus:outline-none ${
-                                  entry.usesAngle
-                                    ? 'hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent'
-                                    : 'text-slate-400 dark:text-slate-600 bg-transparent cursor-not-allowed'
-                                }`}
-                              />
-                            )}
-                          </td>
-                        )}
-
-                        <td className="px-1.5 py-0.5">
-                          <select
-                            value={row.flangeType}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              onUpdateItem(row.id, { flangeType: e.target.value as FlangeType })
-                            }
-                            aria-label={`Flange type for item ${row.itemNo}`}
-                            className="w-22 px-1 py-0.5 text-[11px] rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent text-slate-800 dark:text-slate-100 focus:outline-none"
-                          >
-                            {settings.flangeProfiles.map((fp) => (
-                              <option
-                                key={fp.id}
-                                value={fp.name}
-                                className="bg-white dark:bg-slate-950"
-                              >
-                                {fp.name}
-                              </option>
-                            ))}
-                            {!settings.flangeProfiles.some((fp) => fp.name === row.flangeType) && (
-                              <option
-                                value={row.flangeType}
-                                className="bg-white dark:bg-slate-950"
-                              >
-                                {row.flangeType}
-                              </option>
-                            )}
-                          </select>
-                        </td>
-
-                        <td className="px-1.5 py-0.5">
-                          <select
-                            value={row.gauge}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              onUpdateItem(row.id, { gauge: e.target.value as GaugeType })
-                            }
-                            aria-label={`Gauge for item ${row.itemNo}`}
-                            className="w-15 px-1 py-0.5 font-mono text-[11px] rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent text-slate-800 dark:text-slate-100 focus:outline-none"
-                          >
-                            {settings.gaugeProfiles.map((gp) => (
-                              <option
-                                key={gp.id}
-                                value={gp.id}
-                                className="bg-white dark:bg-slate-950"
-                              >
-                                {gp.id}
-                              </option>
-                            ))}
-                            {!settings.gaugeProfiles.some((gp) => gp.id === row.gauge) && (
-                              <option value={row.gauge} className="bg-white dark:bg-slate-950">
-                                {row.gauge}
-                              </option>
-                            )}
-                          </select>
-                        </td>
-
-                        <td className="px-1.5 py-0.5 text-right">
-                          <input
-                            type="number"
-                            min={1}
                             value={row.quantity}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) =>
@@ -1310,51 +1075,25 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                               })
                             }
                             aria-label={`Quantity for item ${row.itemNo}`}
-                            className="w-11 px-1 py-0.5 text-right font-mono tabular-nums font-semibold text-xs rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-600 focus:bg-white dark:focus:bg-slate-950 bg-transparent focus:outline-none"
+                            className="w-12 px-1 py-0.5 text-right font-mono tabular-nums font-semibold text-[11px] rounded border border-slate-300/80 dark:border-slate-700 bg-white dark:bg-slate-950 focus:border-blue-600 focus:outline-none"
                           />
                         </td>
-
-                        <td className="px-1.5 py-0.5 font-mono tabular-nums text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {summary?.foldSummaryLabel ?? '—'}
-                        </td>
-
-                        {!simpleMode && (
-                          <td className="px-1.5 py-0.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            {summary?.totalPartsCount ?? 0}
-                          </td>
-                        )}
-
-                        <td className="px-1.5 py-0.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                        <td className={`px-2 ${cellPadYClass} text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap hidden sm:table-cell`}>
                           {summary ? summary.totalWeightKg.toFixed(1) : '0.0'}
                         </td>
-
-                        <td className="px-2 py-0.5 text-right">
-                          <div className="inline-flex items-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDuplicateItem(row.id);
-                              }}
-                              title="Duplicate item"
-                              aria-label={`Duplicate item ${row.itemNo}`}
-                              className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteItem(row.id);
-                              }}
-                              title="Delete item"
-                              aria-label={`Delete item ${row.itemNo}`}
-                              className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                        <td className={`px-2 ${cellPadYClass} text-right`}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteItem(row.id);
+                            }}
+                            title="Delete item"
+                            aria-label={`Delete item ${row.itemNo}`}
+                            className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </td>
                       </tr>
                     );
@@ -1386,7 +1125,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
       </div>
 
       {/* Right Drag Splitter (Desktop only) */}
-      {showInspector && selectedItem && selectedSpec && (
+      {showInspector && activeItem && selectedSpec && (
         <div
           role={isLocked ? undefined : 'separator'}
           aria-orientation={isLocked ? undefined : 'vertical'}
@@ -1427,43 +1166,77 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
       {/* ================================================================= */}
       {/* RIGHT DOCKABLE PANE: Always-On Properties & Fold Inspector        */}
       {/* ================================================================= */}
-      {showInspector && selectedItem && selectedSpec && (
+      {showInspector && activeItem && selectedSpec && (
         <aside className="lg:w-[var(--inspector-w)] shrink-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg flex flex-col overflow-hidden lg:h-full">
           {/* Inspector Header */}
-          <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-2 shrink-0">
+          <div
+            className={`px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${
+              isDraftPreview
+                ? 'border-amber-300/80 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60'
+            }`}
+          >
             <div className="flex items-center gap-1.5 min-w-0">
-              <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <Sliders
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isDraftPreview
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-blue-600 dark:text-blue-400'
+                }`}
+              />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  Item #{selectedItem.itemNo} —{' '}
-                  {selectedLibraryEntry
-                    ? selectedLibraryEntry.code
-                    : selectedItem.fittingType === 'Custom DXF' &&
-                        selectedItem.customData?.name
-                      ? selectedItem.customData.name
-                      : selectedSpec.shortLabel}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {isDraftPreview ? 'Preview' : `Item #${activeItem.itemNo}`} —{' '}
+                    {selectedLibraryEntry
+                      ? selectedLibraryEntry.code
+                      : activeItem.fittingType === 'Custom DXF' &&
+                          activeItem.customData?.name
+                        ? activeItem.customData.name
+                        : selectedSpec.shortLabel}
+                  </span>
                 </div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  {selectedLibraryEntry
-                    ? formatCategoryLabel(selectedLibraryEntry.category)
-                    : selectedSpec.description}
+                <div
+                  className={`text-[10px] truncate ${
+                    isDraftPreview
+                      ? 'font-medium text-amber-700 dark:text-amber-300'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {isDraftPreview
+                    ? 'Not added yet — adjust size & click Add Item below'
+                    : selectedLibraryEntry
+                      ? formatCategoryLabel(selectedLibraryEntry.category)
+                      : selectedSpec.description}
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={isLocked}
-              onClick={() => updateLayout({ showInspector: false })}
-              title={isLocked ? 'Layout locked — unlock to collapse' : 'Collapse Properties Inspector'}
-              aria-label="Collapse Properties Inspector"
-              className={`p-1 rounded shrink-0 ${
-                isLocked
-                  ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-              }`}
-            >
-              <PanelRightClose className="w-3.5 h-3.5" />
-            </button>
+            {isDraftPreview ? (
+              <button
+                type="button"
+                onClick={() => setDraftItem(null)}
+                title="Discard preview"
+                aria-label="Discard preview"
+                className="p-1 rounded shrink-0 text-amber-700 dark:text-amber-300 hover:bg-amber-200/60 dark:hover:bg-amber-900/50"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isLocked}
+                onClick={() => updateLayout({ showInspector: false })}
+                title={isLocked ? 'Layout locked — unlock to collapse' : 'Collapse Properties Inspector'}
+                aria-label="Collapse Properties Inspector"
+                className={`p-1 rounded shrink-0 ${
+                  isLocked
+                    ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                    : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                <PanelRightClose className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Scrollable Property Controls */}
@@ -1476,9 +1249,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={selectedItem.tagSystem}
+                  value={activeItem.tagSystem}
                   onChange={(e) =>
-                    onUpdateItem(selectedItem.id, { tagSystem: e.target.value })
+                    handleUpdateActiveItem({ tagSystem: e.target.value })
                   }
                   className="w-full px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:border-blue-600"
                 />
@@ -1491,8 +1264,8 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   min={1}
                   max={5000}
                   step={1}
-                  value={selectedItem.quantity}
-                  onValueChange={(val) => onUpdateItem(selectedItem.id, { quantity: val })}
+                  value={activeItem.quantity}
+                  onValueChange={(val) => handleUpdateActiveItem({ quantity: val })}
                   className="w-full px-2 py-1 font-mono tabular-nums font-semibold rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -1502,17 +1275,17 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               <>
                 {selectedLibraryEntry ? (
                   <DynamicSpecFields
-                    item={selectedItem}
+                    item={activeItem}
                     libraryEntry={selectedLibraryEntry}
                     settings={settings}
                     onChangeSpecs={(nextSpecs, envPatch) =>
-                      onUpdateItem(selectedItem.id, {
+                      handleUpdateActiveItem({
                         custom_specs: nextSpecs,
                         ...envPatch,
                       })
                     }
                     onChangeMaterial={(nextMaterial, inferredGauge) =>
-                      onUpdateItem(selectedItem.id, {
+                      handleUpdateActiveItem({
                         material: nextMaterial,
                         gauge: inferredGauge,
                       })
@@ -1528,10 +1301,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         min={25}
                         max={5000}
                         step={1}
-                        value={selectedItem.width1}
+                        value={activeItem.width1}
                         onValueChange={(val) =>
-                          onUpdateItem(
-                            selectedItem.id,
+                          handleUpdateActiveItem(
                             selectedSpec.isRoundPrimary
                               ? { width1: val, depth1: val }
                               : { width1: val }
@@ -1550,9 +1322,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           min={25}
                           max={5000}
                           step={1}
-                          value={selectedItem.depth1}
+                          value={activeItem.depth1}
                           onValueChange={(val) =>
-                            onUpdateItem(selectedItem.id, { depth1: val })
+                            handleUpdateActiveItem({ depth1: val })
                           }
                           className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -1568,10 +1340,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           min={25}
                           max={5000}
                           step={1}
-                          value={selectedItem.width2}
+                          value={activeItem.width2}
                           onValueChange={(val) =>
-                            onUpdateItem(
-                              selectedItem.id,
+                            handleUpdateActiveItem(
                               selectedSpec.isRoundSecondary
                                 ? { width2: val, depth2: val }
                                 : { width2: val }
@@ -1591,9 +1362,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           min={25}
                           max={5000}
                           step={1}
-                          value={selectedItem.depth2}
+                          value={activeItem.depth2}
                           onValueChange={(val) =>
-                            onUpdateItem(selectedItem.id, { depth2: val })
+                            handleUpdateActiveItem({ depth2: val })
                           }
                           className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -1608,9 +1379,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         min={10}
                         max={5000}
                         step={1}
-                        value={selectedItem.lengthOrRadius}
+                        value={activeItem.lengthOrRadius}
                         onValueChange={(val) =>
-                          onUpdateItem(selectedItem.id, { lengthOrRadius: val })
+                          handleUpdateActiveItem({ lengthOrRadius: val })
                         }
                         className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                       />
@@ -1626,11 +1397,11 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           max={5000}
                           step={1}
                           value={resolveOffsetDimensionMm(
-                            selectedItem,
+                            activeItem,
                             settings.fittingDefaults?.offsetDefaultMm ?? 250
                           )}
                           onValueChange={(val) =>
-                            onUpdateItem(selectedItem.id, { offsetMm: val, angle: 0 })
+                            handleUpdateActiveItem({ offsetMm: val, angle: 0 })
                           }
                           className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -1646,9 +1417,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           min={5}
                           max={180}
                           step={1}
-                          value={selectedItem.angle}
+                          value={activeItem.angle}
                           onValueChange={(val) =>
-                            onUpdateItem(selectedItem.id, { angle: val })
+                            handleUpdateActiveItem({ angle: val })
                           }
                           className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
@@ -1662,12 +1433,12 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         </label>
                         <select
                           value={
-                            selectedItem.goreCount ??
+                            activeItem.goreCount ??
                             settings.fittingDefaults?.defaultGoreCount ??
                             5
                           }
                           onChange={(e) =>
-                            onUpdateItem(selectedItem.id, {
+                            handleUpdateActiveItem({
                               goreCount: Number(e.target.value),
                             })
                           }
@@ -1688,9 +1459,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           Offset Plane
                         </label>
                         <select
-                          value={selectedItem.offsetDirection ?? 'horizontal'}
+                          value={activeItem.offsetDirection ?? 'horizontal'}
                           onChange={(e) =>
-                            onUpdateItem(selectedItem.id, {
+                            handleUpdateActiveItem({
                               offsetDirection: e.target.value as 'horizontal' | 'vertical',
                             })
                           }
@@ -1710,13 +1481,13 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         {selectedSpec.type === 'Round Reducer' ? (
                           <select
                             value={
-                              selectedItem.eccentricAlign &&
-                              selectedItem.eccentricAlign !== 'centered'
+                              activeItem.eccentricAlign &&
+                              activeItem.eccentricAlign !== 'centered'
                                 ? 'bottom-flat'
                                 : 'centered'
                             }
                             onChange={(e) =>
-                              onUpdateItem(selectedItem.id, {
+                              handleUpdateActiveItem({
                                 eccentricAlign: e.target.value as ReducerAlignment,
                               })
                             }
@@ -1728,14 +1499,14 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                         ) : (
                           <select
                             value={
-                              selectedItem.eccentricAlign ??
+                              activeItem.eccentricAlign ??
                               (selectedSpec.type === 'Eccentric Reducer'
                                 ? 'bottom-left-flat'
                                 : 'centered')
                             }
                             onChange={(e) => {
                               const nextAlign = e.target.value as ReducerAlignment;
-                              onUpdateItem(selectedItem.id, {
+                              handleUpdateActiveItem({
                                 eccentricAlign: nextAlign,
                                 fittingType:
                                   nextAlign === 'centered'
@@ -1766,9 +1537,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                       Flange / Connector
                     </label>
                     <select
-                      value={selectedItem.flangeType}
+                      value={activeItem.flangeType}
                       onChange={(e) =>
-                        onUpdateItem(selectedItem.id, {
+                        handleUpdateActiveItem({
                           flangeType: e.target.value as FlangeType,
                         })
                       }
@@ -1786,9 +1557,9 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                       Gauge
                     </label>
                     <select
-                      value={selectedItem.gauge}
+                      value={activeItem.gauge}
                       onChange={(e) =>
-                        onUpdateItem(selectedItem.id, {
+                        handleUpdateActiveItem({
                           gauge: e.target.value as GaugeType,
                         })
                       }
@@ -1804,7 +1575,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                 </div>
 
                 {/* Fold Blank Split Quick Selector */}
-                {selectedSummary?.foldOptions && (
+                {activeSummary?.foldOptions && (
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
                     <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                       Fold Blank Split
@@ -1820,19 +1591,19 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           { mode: 'full-wrap', short: '1-Pt Wrap' },
                         ] as { mode: FoldLayoutMode; short: string }[]
                       ).map((btn) => {
-                        const explicitMode = selectedItem.foldLayoutMode ?? 'auto';
+                        const explicitMode = activeItem.foldLayoutMode ?? 'auto';
                         const isBtnSelected =
                           btn.mode === 'auto'
                             ? explicitMode === 'auto'
                             : explicitMode === btn.mode ||
                               (explicitMode === 'auto' &&
-                                selectedSummary.activeFoldMode === btn.mode);
+                                activeSummary.activeFoldMode === btn.mode);
                         return (
                           <button
                             key={btn.mode}
                             type="button"
                             onClick={() =>
-                              onUpdateItem(selectedItem.id, { foldLayoutMode: btn.mode })
+                              handleUpdateActiveItem({ foldLayoutMode: btn.mode })
                             }
                             className={`px-1.5 py-1 text-[11px] font-medium rounded border text-center transition-colors whitespace-nowrap ${
                               isBtnSelected
@@ -1846,7 +1617,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                       })}
                     </div>
                     <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      {selectedSummary.foldSummaryLabel}
+                      {activeSummary.foldSummaryLabel}
                     </div>
                   </div>
                 )}
@@ -1858,10 +1629,10 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   </label>
                   <input
                     type="text"
-                    value={selectedItem.notes ?? ''}
+                    value={activeItem.notes ?? ''}
                     placeholder="e.g. Acoustic line, turning vanes..."
                     onChange={(e) =>
-                      onUpdateItem(selectedItem.id, { notes: e.target.value })
+                      handleUpdateActiveItem({ notes: e.target.value })
                     }
                     className="w-full px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
@@ -1869,19 +1640,19 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
               </>
             ) : (
               <div className="space-y-3">
-                {selectedSummary?.foldOptions && (
+                {activeSummary?.foldOptions && (
                   <div className="space-y-1">
                     <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                       Fold Feasibility vs Stock Sheet
                     </div>
-                    {selectedSummary.foldOptions.map((opt) => {
-                      const isActive = selectedSummary.activeFoldMode === opt.mode;
+                    {activeSummary.foldOptions.map((opt) => {
+                      const isActive = activeSummary.activeFoldMode === opt.mode;
                       return (
                         <button
                           key={opt.mode}
                           type="button"
                           onClick={() =>
-                            onUpdateItem(selectedItem.id, { foldLayoutMode: opt.mode })
+                            handleUpdateActiveItem({ foldLayoutMode: opt.mode })
                           }
                           className={`w-full text-left px-2 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 transition-colors ${
                             isActive
@@ -1915,13 +1686,13 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                   </div>
                 )}
 
-                {selectedSummary && (
+                {activeSummary && (
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                      Developed Cut Blanks ({selectedSummary.parts.length})
+                      Developed Cut Blanks ({activeSummary.parts.length})
                     </div>
                     <div className="space-y-1">
-                      {selectedSummary.parts.map((p) => (
+                      {activeSummary.parts.map((p) => (
                         <div
                           key={p.partId}
                           className="flex flex-col px-2 py-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px]"
@@ -1931,7 +1702,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                           </span>
                           <span className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
                             {Math.round(p.bboxWidth)}×{Math.round(p.bboxHeight)} mm · ×
-                            {p.quantityPerFitting * selectedItem.quantity}
+                            {p.quantityPerFitting * activeItem.quantity}
                             {(p.cutSegments?.length ?? 0) > 0
                               ? ` · ${p.cutSegments!.length} slits`
                               : ''}
@@ -1945,7 +1716,7 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
             )}
           </div>
 
-          {/* Inspector Bottom Tabs + Item Readout + Quick Actions */}
+          {/* Inspector Bottom Tabs + Item Readout + Add Item / Actions */}
           <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded">
@@ -1969,37 +1740,59 @@ export const CuttingListTab: React.FC<CuttingListTabProps> = ({
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Blanks ({selectedSummary?.parts.length ?? 0})
+                  Blanks ({activeSummary?.parts.length ?? 0})
                 </button>
               </div>
 
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onDuplicateItem(selectedItem.id)}
-                  title="Duplicate selected item"
-                  aria-label="Duplicate selected item"
-                  className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-blue-600"
-                >
-                  <Copy className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteItem(selectedItem.id)}
-                  title="Delete selected item"
-                  aria-label="Delete selected item"
-                  className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-red-600"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
+              {!isDraftPreview && selectedRowItem && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateItem(selectedRowItem.id)}
+                    title="Duplicate selected item"
+                    aria-label="Duplicate selected item"
+                    className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-blue-600"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteItem(selectedRowItem.id)}
+                    title="Delete selected item"
+                    aria-label="Delete selected item"
+                    className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-red-600"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              <span>{selectedSummary ? selectedSummary.grossAreaSqM.toFixed(2) : '0.00'} m²</span>
-              <span>{selectedSummary ? selectedSummary.totalWeightKg.toFixed(1) : '0.0'} kg</span>
-              <span>{selectedSummary?.totalCorners ?? 0} crn</span>
+              <span>{activeSummary ? activeSummary.grossAreaSqM.toFixed(2) : '0.00'} m²</span>
+              <span>{activeSummary ? activeSummary.totalWeightKg.toFixed(1) : '0.0'} kg</span>
+              <span>{activeSummary?.totalCorners ?? 0} crn</span>
             </div>
+
+            {isDraftPreview && (
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCommitDraft}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Item
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftItem(null)}
+                  className="px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors whitespace-nowrap shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </aside>
       )}

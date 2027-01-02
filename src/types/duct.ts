@@ -156,6 +156,7 @@ export interface FittingGeometryDefaults {
   manualSnapToleranceMm?: number;
   defaultNestViewMode?: 'all' | 'single';
   autoSplitTakeoffRuns?: boolean;
+  enableAiTakeoff?: boolean;
   defaultTagPrefix?: string;
 }
 
@@ -353,6 +354,7 @@ export interface FlatPatternPart {
   cutSegments?: CutSegment[];
   bendLines: BendLine[];
   dimensions: DimensionCallout[];
+  ductSizeLabel?: string;
   bboxWidth: number;
   bboxHeight: number;
   grossAreaMm2: number;

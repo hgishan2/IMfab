@@ -506,6 +506,7 @@ export const DEFAULT_FITTING_DEFAULTS: FittingGeometryDefaults = {
   manualSnapToleranceMm: 12,
   defaultNestViewMode: 'all',
   autoSplitTakeoffRuns: true,
+  enableAiTakeoff: true,
   defaultTagPrefix: 'SA-01 Supply',
 };
 
@@ -535,14 +536,14 @@ export const DEFAULT_QUOTATION_DEFAULTS: QuotationDefaultsConfig = {
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayoutConfig = {
   locked: false,
   autoFitScreen: true,
-  browserWidthPx: 228,
-  inspectorWidthPx: 320,
-  viewportSplitPct: 56,
+  browserWidthPx: 212,
+  inspectorWidthPx: 300,
+  viewportSplitPct: 50,
   showBrowser: true,
   showInspector: true,
   density: 'compact',
-  uiScalePct: 100,
-  nestCanvasHeightPx: 520,
+  uiScalePct: 80,
+  nestCanvasHeightPx: 460,
 };
 
 export function computeAutoFitLayout(
@@ -555,53 +556,53 @@ export function computeAutoFitLayout(
   if (w < 1366) {
     return {
       autoFitScreen: true,
-      browserWidthPx: 188,
-      inspectorWidthPx: 268,
-      viewportSplitPct: 52,
+      browserWidthPx: 184,
+      inspectorWidthPx: 264,
+      viewportSplitPct: 48,
       showBrowser: true,
       showInspector: true,
       density: 'compact',
-      uiScalePct: 90,
-      nestCanvasHeightPx: Math.max(360, Math.min(540, Math.round(h * 0.54))),
+      uiScalePct: 80,
+      nestCanvasHeightPx: Math.max(320, Math.min(500, Math.round(h * 0.56))),
     };
   }
   if (w < 1680) {
     return {
       autoFitScreen: true,
-      browserWidthPx: 216,
-      inspectorWidthPx: 300,
-      viewportSplitPct: 55,
+      browserWidthPx: 204,
+      inspectorWidthPx: 288,
+      viewportSplitPct: 50,
       showBrowser: true,
       showInspector: true,
       density: 'compact',
-      uiScalePct: 95,
-      nestCanvasHeightPx: Math.max(420, Math.min(600, Math.round(h * 0.58))),
+      uiScalePct: 80,
+      nestCanvasHeightPx: Math.max(380, Math.min(580, Math.round(h * 0.6))),
     };
   }
   if (w < 2200) {
     return {
       autoFitScreen: true,
-      browserWidthPx: 236,
-      inspectorWidthPx: 332,
-      viewportSplitPct: 58,
+      browserWidthPx: 224,
+      inspectorWidthPx: 316,
+      viewportSplitPct: 52,
       showBrowser: true,
       showInspector: true,
       density: 'compact',
-      uiScalePct: 100,
-      nestCanvasHeightPx: Math.max(500, Math.min(680, Math.round(h * 0.62))),
+      uiScalePct: 80,
+      nestCanvasHeightPx: Math.max(460, Math.min(680, Math.round(h * 0.64))),
     };
   }
   // 2K / Ultrawide / 4K monitors
   return {
     autoFitScreen: true,
-    browserWidthPx: 276,
-    inspectorWidthPx: 384,
-    viewportSplitPct: 62,
+    browserWidthPx: 260,
+    inspectorWidthPx: 360,
+    viewportSplitPct: 56,
     showBrowser: true,
     showInspector: true,
-    density: 'comfortable',
-    uiScalePct: 105,
-    nestCanvasHeightPx: Math.max(600, Math.min(820, Math.round(h * 0.64))),
+    density: 'compact',
+    uiScalePct: 80,
+    nestCanvasHeightPx: Math.max(560, Math.min(820, Math.round(h * 0.66))),
   };
 }
 
@@ -616,14 +617,14 @@ export const SCREEN_LAYOUT_PRESETS: {
     label: 'Laptop',
     subtitle: '1366 × 768',
     layout: {
-      browserWidthPx: 192,
-      inspectorWidthPx: 272,
-      viewportSplitPct: 52,
+      browserWidthPx: 184,
+      inspectorWidthPx: 264,
+      viewportSplitPct: 48,
       showBrowser: true,
       showInspector: true,
       density: 'compact',
-      uiScalePct: 92,
-      nestCanvasHeightPx: 420,
+      uiScalePct: 80,
+      nestCanvasHeightPx: 400,
     },
   },
   {
@@ -631,13 +632,13 @@ export const SCREEN_LAYOUT_PRESETS: {
     label: 'Full HD',
     subtitle: '1920 × 1080',
     layout: {
-      browserWidthPx: 232,
-      inspectorWidthPx: 324,
-      viewportSplitPct: 58,
+      browserWidthPx: 224,
+      inspectorWidthPx: 316,
+      viewportSplitPct: 52,
       showBrowser: true,
       showInspector: true,
       density: 'compact',
-      uiScalePct: 100,
+      uiScalePct: 80,
       nestCanvasHeightPx: 540,
     },
   },
@@ -646,14 +647,14 @@ export const SCREEN_LAYOUT_PRESETS: {
     label: '2K / 4K Wide',
     subtitle: '2560 × 1440+',
     layout: {
-      browserWidthPx: 276,
-      inspectorWidthPx: 384,
-      viewportSplitPct: 62,
+      browserWidthPx: 260,
+      inspectorWidthPx: 360,
+      viewportSplitPct: 56,
       showBrowser: true,
       showInspector: true,
       density: 'comfortable',
-      uiScalePct: 105,
-      nestCanvasHeightPx: 680,
+      uiScalePct: 85,
+      nestCanvasHeightPx: 660,
     },
   },
 ];
@@ -782,6 +783,182 @@ export function getGaugeSpec(
     };
   }
   return DEFAULT_GAUGE_PROFILES[1];
+}
+
+/**
+ * Formats a DuctItem's entered nominal duct dimensions (not the sheet blank size)
+ * for engraving marks, nesting labels, and QR stickers.
+ */
+export function formatItemDuctSize(
+  item: Pick<DuctItem, 'fittingType' | 'width1' | 'depth1' | 'width2' | 'depth2' | 'lengthOrRadius'>,
+  mode: 'engrave' | 'sticker' = 'engrave'
+): string {
+  const ft = normalizeFittingType(item.fittingType);
+  const w1 = Math.round(item.width1 || 0);
+  const d1 = Math.round(item.depth1 || 0);
+  const w2 = Math.round(item.width2 || 0);
+  const d2 = Math.round(item.depth2 || 0);
+  const len = Math.round(item.lengthOrRadius || 0);
+  const isRadiusElbow =
+    ft === 'Radius Elbow' || ft === 'Radius Elbow 90°' || ft === 'Round Elbow';
+  const mult = mode === 'sticker' ? '×' : 'x';
+  const arrow = mode === 'sticker' ? ' → ' : '-';
+
+  let dimPart: string;
+  if (isRoundFittingType(ft)) {
+    dimPart = w2 > 0 && w2 !== w1 ? `Ø${w1}${arrow}Ø${w2}` : `Ø${w1}`;
+  } else if (ft === 'Square-to-Round') {
+    dimPart = `${w1}${mult}${d1}${arrow}Ø${w2}`;
+  } else if ((w2 > 0 && w2 !== w1) || (d2 > 0 && d2 !== d1)) {
+    dimPart = `${w1}${mult}${d1}${arrow}${w2}${mult}${d2}`;
+  } else {
+    dimPart = `${w1}${mult}${d1}`;
+  }
+
+  if (mode === 'sticker') {
+    if (ft === 'Custom DXF') return `${w1}×${d1} (Depth ${len})`;
+    return `${dimPart} · ${isRadiusElbow ? `R${len}` : `L${len}`}`;
+  }
+
+  if (ft === 'Custom DXF') return `${w1}x${d1}`;
+  if (isRadiusElbow && len > 0) return `${dimPart} R${len}`;
+  if (
+    (ft === 'Straight Duct' || ft === 'Round Straight') &&
+    len > 0
+  ) {
+    return `${dimPart} L${len}`;
+  }
+  return dimPart;
+}
+
+/**
+ * Builds a new DuctItem draft for a fitting type, carrying forward the last used
+ * downstream duct size, tag, flange, and gauge. Reducing transitions automatically
+ * step down from bigger inlet (W1×D1/Ø1) to smaller outlet (W2×D2/Ø2).
+ */
+export function buildNextDuctItemDraft(
+  targetType: FittingType,
+  existingItems: DuctItem[],
+  settings: FabricationSettings
+): DuctItem {
+  const catalog = getFittingCatalogEntry(targetType);
+  const dp = catalog.defaultPatch;
+  const maxNo = existingItems.reduce((m, i) => Math.max(m, i.itemNo), 0);
+  const prefix = settings.fittingDefaults?.defaultTagPrefix || 'SA-01';
+  const isRoundElbow = targetType === 'Round Elbow';
+
+  const prev = existingItems.length > 0 ? existingItems[existingItems.length - 1] : null;
+  const stepDownSize = (val: number): number => {
+    const v = Math.max(100, Math.round(val));
+    if (v > 300) return Math.max(100, Math.round((v - 100) / 25) * 25);
+    if (v > 150) return Math.max(100, Math.round((v - 50) / 25) * 25);
+    return Math.max(100, v - 25);
+  };
+
+  let width1 = dp.width1 ?? 500;
+  let depth1 = dp.depth1 ?? 300;
+  let width2 = dp.width2 ?? width1;
+  let depth2 = dp.depth2 ?? depth1;
+
+  if (prev) {
+    const prevCat = getFittingCatalogEntry(prev.fittingType);
+    const prevIsRound = isRoundFittingType(prev.fittingType);
+    const nextIsRound = isRoundFittingType(targetType);
+
+    const prevOutW = prevCat.usesSecondDim && prev.width2 > 0 ? prev.width2 : prev.width1;
+    const prevOutD =
+      prev.fittingType === 'Square-to-Round'
+        ? prevOutW
+        : prevCat.usesSecondDim && prev.depth2 > 0
+          ? prev.depth2
+          : prev.depth1;
+    const prevWasSqToRnd = prev.fittingType === 'Square-to-Round';
+
+    if (targetType === 'Square-to-Round') {
+      width1 = Math.max(100, Math.round(prevOutW));
+      depth1 = prevIsRound || prevWasSqToRnd ? width1 : Math.max(100, Math.round(prevOutD));
+      const rndOut = Math.max(
+        100,
+        Math.round((Math.min(width1, depth1) * 0.8) / 25) * 25
+      );
+      width2 = Math.min(Math.min(width1, depth1), rndOut);
+      depth2 = width2;
+    } else if (targetType === 'Round Reducer') {
+      const bigDia =
+        prevIsRound || prevWasSqToRnd
+          ? Math.max(100, Math.round(prevOutW))
+          : Math.max(100, Math.round(Math.min(prevOutW, prevOutD)));
+      width1 = bigDia;
+      depth1 = bigDia;
+      const smallDia = Math.min(bigDia, stepDownSize(bigDia));
+      width2 = smallDia;
+      depth2 = smallDia;
+    } else if (targetType === 'Concentric Reducer' || targetType === 'Eccentric Reducer') {
+      width1 = Math.max(100, Math.round(prevOutW));
+      depth1 = prevIsRound || prevWasSqToRnd ? width1 : Math.max(100, Math.round(prevOutD));
+      width2 = Math.min(width1, stepDownSize(width1));
+      depth2 = Math.min(depth1, stepDownSize(depth1));
+    } else if (nextIsRound) {
+      const dia =
+        prevIsRound || prevWasSqToRnd
+          ? Math.max(100, Math.round(prevOutW))
+          : Math.max(100, Math.round(Math.min(prevOutW, prevOutD)));
+      width1 = dia;
+      depth1 = dia;
+      width2 = dia;
+      depth2 = dia;
+    } else {
+      width1 = Math.max(100, Math.round(prevOutW));
+      depth1 = prevIsRound || prevWasSqToRnd ? width1 : Math.max(100, Math.round(prevOutD));
+      width2 = width1;
+      depth2 = depth1;
+    }
+  } else if (
+    targetType === 'Concentric Reducer' ||
+    targetType === 'Eccentric Reducer' ||
+    targetType === 'Round Reducer' ||
+    targetType === 'Square-to-Round'
+  ) {
+    if (targetType === 'Square-to-Round') {
+      width2 = Math.min(width2, Math.max(100, Math.min(width1, depth1)));
+      depth2 = width2;
+    } else {
+      width2 = Math.min(width1, width2);
+      depth2 = Math.min(depth1, depth2);
+    }
+  }
+
+  return {
+    id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    itemNo: maxNo + 1,
+    tagSystem: prev?.tagSystem || `${prefix} Supply`,
+    fittingType: targetType,
+    width1,
+    depth1,
+    width2,
+    depth2,
+    lengthOrRadius:
+      targetType === 'Straight Duct' || targetType === 'Round Straight'
+        ? settings.maxDuctLengthMm
+        : (dp.lengthOrRadius ?? 450),
+    angle: dp.angle ?? 0,
+    offsetMm:
+      dp.offsetMm ??
+      (targetType === 'Offset'
+        ? (settings.fittingDefaults?.offsetDefaultMm ?? 250)
+        : undefined),
+    flangeType: prev?.flangeType || settings.defaultFlangeType,
+    gauge: prev?.gauge || settings.defaultGauge,
+    quantity: 1,
+    foldLayoutMode:
+      targetType === 'Straight Duct'
+        ? (settings.defaultFoldLayoutMode ?? 'auto')
+        : undefined,
+    offsetDirection: dp.offsetDirection,
+    goreCount: isRoundElbow
+      ? (settings.fittingDefaults?.defaultGoreCount ?? dp.goreCount ?? 5)
+      : dp.goreCount,
+  };
 }
 
 export const INITIAL_CUTTING_LIST: DuctItem[] = [

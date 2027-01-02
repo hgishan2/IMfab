@@ -413,7 +413,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
   const renderLeftViewer = () => {
     if (isRenderingPage) {
       return (
-        <div className="h-[520px] flex items-center justify-center bg-slate-950 text-xs text-slate-300 font-mono">
+        <div className="h-[360px] lg:h-full lg:flex-1 lg:min-h-0 flex items-center justify-center bg-slate-950 text-xs text-slate-300 font-mono">
           Rendering PDF drawing page...
         </div>
       );
@@ -436,7 +436,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
           }}
           onMouseUp={() => setDragging(false)}
           onMouseLeave={() => setDragging(false)}
-          className="h-[520px] bg-slate-950 overflow-hidden flex items-center justify-center cursor-grab active:cursor-grabbing select-none"
+          className="h-[360px] lg:h-full lg:flex-1 lg:min-h-0 bg-slate-950 overflow-hidden flex items-center justify-center cursor-grab active:cursor-grabbing select-none"
         >
           <img
             src={source.dataUrl}
@@ -482,7 +482,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
           }}
           onMouseUp={() => setDragging(false)}
           onMouseLeave={() => setDragging(false)}
-          className="w-full h-[520px] bg-slate-950 cursor-grab active:cursor-grabbing block select-none"
+          className="w-full h-[360px] lg:h-full lg:flex-1 lg:min-h-0 bg-slate-950 cursor-grab active:cursor-grabbing block select-none"
         >
           <rect x={viewX} y={viewY} width={viewW} height={viewH} fill="#09101d" />
 
@@ -580,7 +580,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
         }}
         onMouseUp={() => setDragging(false)}
         onMouseLeave={() => setDragging(false)}
-        className="w-full h-[520px] bg-slate-950 cursor-grab active:cursor-grabbing block select-none"
+        className="w-full h-[360px] lg:h-full lg:flex-1 lg:min-h-0 bg-slate-950 cursor-grab active:cursor-grabbing block select-none"
       >
         <defs>
           <pattern id="sample-grid" width="25" height="25" patternUnits="userSpaceOnUse">
@@ -649,7 +649,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5 lg:space-y-0 lg:h-full lg:flex lg:flex-col lg:gap-2 lg:min-h-0">
       {/* Top Upload & Dropzone Strip */}
       <div
         onDragOver={(e) => {
@@ -663,7 +663,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
           const f = e.dataTransfer.files?.[0];
           if (f) void processUploadedFile(f);
         }}
-        className={`flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-lg border transition-colors ${
+        className={`flex flex-wrap items-center justify-between gap-3 px-4 py-2 rounded-lg border transition-colors shrink-0 ${
           isDraggingFile
             ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
             : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
@@ -760,10 +760,10 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
       )}
 
       {/* Split Workspace: Left = Drawing Viewer, Right = Extracted Items Review */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch lg:flex-1 lg:min-h-0">
         {/* Left Drawing Viewer */}
-        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col lg:min-h-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {source.fileName}
@@ -903,8 +903,8 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
         </div>
 
         {/* Right: Extracted Takeoff Review & Max-Length Split Panel */}
-        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col lg:min-h-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Extracted Ductwork & Fittings ({extractedRows.length})
@@ -961,7 +961,7 @@ export const DrawingTakeoffTab: React.FC<DrawingTakeoffTabProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[430px]">
+            <div className="overflow-auto lg:flex-1 lg:min-h-0 max-h-[430px] lg:max-h-none">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
                   <tr>

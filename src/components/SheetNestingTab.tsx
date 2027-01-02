@@ -10,6 +10,7 @@ import {
   Move,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   Square,
   Trash2,
   TrendingDown,
@@ -122,6 +123,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
     type: 'warn' | 'info';
     text: string;
   } | null>(null);
+  const [showParams, setShowParams] = useState<boolean>(false);
 
   // Interactive Zoom & Pan for single sheet viewer
   const [zoom, setZoom] = useState<number>(1);
@@ -1203,19 +1205,16 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
         style={
           interactive
             ? {
-                height: `${Math.max(
-                  320,
-                  Math.min(900, settings.workspaceLayout?.nestCanvasHeightPx ?? 520)
-                )}px`,
+                minHeight: '300px',
               }
             : undefined
         }
         className={`w-full block select-none ${
           interactive
-            ? dragPart || panning
-              ? 'cursor-grabbing'
-              : 'cursor-grab'
-            : 'h-56'
+            ? `lg:flex-1 lg:min-h-[260px] lg:h-full ${
+                dragPart || panning ? 'cursor-grabbing' : 'cursor-grab'
+              }`
+            : 'h-48'
         }`}
       >
         <defs>
@@ -1650,10 +1649,10 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5 lg:space-y-0 lg:h-full lg:flex lg:flex-col lg:gap-2 lg:min-h-0">
       {/* 1. TOP VIEWPORT: Interactive Nesting Sheet Viewer (Default: All Sheets) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 shrink-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md">
               {(
@@ -1776,8 +1775,21 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowParams((s) => !s)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                showParams
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Stock &amp; Gap
+            </button>
+
+            <button
+              type="button"
               onClick={simpleMode && onGoToQuote ? onGoToQuote : onGoToExport}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               {simpleMode ? 'Build Quotation' : 'Export DXF & G-Code'}
               <ArrowRight className="w-3.5 h-3.5" />
@@ -1877,7 +1889,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
             )}
           </div>
         ) : viewMode === 'grid' ? (
-          <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-950">
+          <div className="p-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-950 lg:flex-1 lg:min-h-0 lg:overflow-y-auto content-start">
             {visibleSheets.map((sh) => (
               <div
                 key={sh.sheetId}
@@ -2158,12 +2170,12 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
             )}
 
             {previewActiveSheet && (
-              <div className="grid grid-cols-1 xl:grid-cols-12">
-                <div className="xl:col-span-9 bg-slate-950 flex flex-col">
+              <div className="grid grid-cols-1 xl:grid-cols-12 lg:flex-1 lg:min-h-0 overflow-hidden">
+                <div className="xl:col-span-9 bg-slate-950 flex flex-col lg:min-h-0 overflow-hidden">
                   {renderSheetSvg(previewActiveSheet, true)}
 
                   {/* Color Legend */}
-                  <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-2 bg-slate-900 border-t border-slate-800 text-xs text-slate-300 font-mono">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-1.5 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-300 font-mono shrink-0">
                     <div className="flex flex-wrap items-center gap-4">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="w-3 h-0.5 bg-sky-400 inline-block" />
@@ -2193,8 +2205,8 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                 </div>
 
                 {/* Right Part Placement & Click-to-Place Removed Parts Sidebar */}
-                <div className="xl:col-span-3 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-4">
-                  <div className="space-y-3">
+                <div className="xl:col-span-3 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-slate-800 p-3 flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto">
+                  <div className="space-y-2.5">
                     <div className="flex items-baseline justify-between">
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         {previewActiveSheet.sheetId}
@@ -2410,8 +2422,10 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
         )}
       </div>
 
-      {/* 2. COMPACT NESTING PARAMETERS STRIP (All Settings Preserved, Cleanly Organized) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
+      {/* 2. COLLAPSIBLE NESTING PARAMETERS & UTILIZATION DRAWER (All Settings Preserved, Zero Scroll When Collapsed) */}
+      {showParams && (
+        <div className="shrink-0 max-h-72 overflow-y-auto space-y-2 pr-0.5">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -2803,6 +2817,8 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
           </div>
         )}
       </div>
+      </div>
+      )}
     </div>
   );
 };
