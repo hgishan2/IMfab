@@ -499,6 +499,7 @@ export const DEFAULT_FITTING_DEFAULTS: FittingGeometryDefaults = {
   cncEngraveFeedRateMmMin: 6000,
   cncEngraveTextHeightMm: 16,
   cncGcodeExtension: 'nc',
+  dxfIncludeMarkLines: false,
   dxfIncludeTextLabels: true,
   dxfTextHeightMm: 18,
   dxfCutInnerFirst: true,

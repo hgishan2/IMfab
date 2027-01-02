@@ -81,17 +81,87 @@ function dxfText(x: number, y: number, height: number, text: string, layer: stri
   ].join('\n');
 }
 
+function pointToSegDist(px: number, py: number, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - a.x, py - a.y);
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq));
+  return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+}
+
+function isSegmentDuplicate(
+  p1: Point2D,
+  p2: Point2D,
+  existing: { p1: Point2D; p2: Point2D }[],
+  tol = 0.25
+): boolean {
+  for (const s of existing) {
+    const fwd =
+      Math.hypot(p1.x - s.p1.x, p1.y - s.p1.y) <= tol &&
+      Math.hypot(p2.x - s.p2.x, p2.y - s.p2.y) <= tol;
+    const rev =
+      Math.hypot(p1.x - s.p2.x, p1.y - s.p2.y) <= tol &&
+      Math.hypot(p2.x - s.p1.x, p2.y - s.p1.y) <= tol;
+    if (fwd || rev) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if segment (p1 -> p2) lies directly on top of an outer contour edge (redundant cut).
+ */
+function isSegmentOnContourBoundary(
+  p1: Point2D,
+  p2: Point2D,
+  contour: Point2D[],
+  tol = 0.5
+): boolean {
+  if (contour.length < 3) return false;
+  const mx = (p1.x + p2.x) * 0.5;
+  const my = (p1.y + p2.y) * 0.5;
+  for (let i = 0; i < contour.length; i++) {
+    const a = contour[i];
+    const b = contour[(i + 1) % contour.length];
+    if (
+      pointToSegDist(mx, my, a, b) <= tol &&
+      pointToSegDist(p1.x, p1.y, a, b) <= tol &&
+      pointToSegDist(p2.x, p2.y, a, b) <= tol
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function filterValidSlitSegments(
+  slits: CutSegment[] | undefined,
+  contour: Point2D[]
+): CutSegment[] {
+  if (!slits || slits.length === 0) return [];
+  const accepted: CutSegment[] = [];
+  for (const seg of slits) {
+    const len = Math.hypot(seg.p2.x - seg.p1.x, seg.p2.y - seg.p1.y);
+    if (len < 0.5) continue;
+    if (isSegmentOnContourBoundary(seg.p1, seg.p2, contour, 0.5)) continue;
+    if (isSegmentDuplicate(seg.p1, seg.p2, accepted, 0.35)) continue;
+    accepted.push(seg);
+  }
+  return accepted;
+}
+
 /**
  * Multi-layer ASCII DXF Header & Layer Table:
- * - CUT       (Color 3 = Green)   : Outer cut profiles
- * - CUT_INNER (Color 1 = Red)     : Internal holes, bores & cutouts
- * - MARK      (Color 2 = Yellow)  : Internal bend / flange / seam mark lines
+ * - CUT       (Color 3 = Green)   : Required outer cut profiles & flange/collar relief slits
+ * - CUT_INNER (Color 1 = Red)     : Required internal holes, bores & cutouts
+ * - MARK      (Color 2 = Yellow)  : Optional fold/bend reference lines (omitted unless enabled)
  * - ENGRAVE   (Color 6 = Magenta) : Low-power laser engraving (TAG / fitting type / size)
  * - TEXT      (Color 4 = Cyan)    : Reference shop text annotations
  * - SHEET     (Color 7 = White)   : Stock sheet boundary
  */
-function dxfHeaderAndTables(): string {
-  return [
+function dxfHeaderAndTables(includeMarkLayer = false): string {
+  const layerCount = includeMarkLayer ? 6 : 5;
+  const layers: string[] = [
     '0',
     'SECTION',
     '2',
@@ -111,7 +181,7 @@ function dxfHeaderAndTables(): string {
     '2',
     'LAYER',
     '70',
-    '6',
+    String(layerCount),
     // CUT -> Green (ACI 3)
     '0',
     'LAYER',
@@ -134,17 +204,25 @@ function dxfHeaderAndTables(): string {
     '1',
     '6',
     'CONTINUOUS',
-    // MARK -> Yellow (ACI 2)
-    '0',
-    'LAYER',
-    '2',
-    'MARK',
-    '70',
-    '0',
-    '62',
-    '2',
-    '6',
-    'DASHED',
+  ];
+
+  if (includeMarkLayer) {
+    layers.push(
+      // MARK -> Yellow (ACI 2)
+      '0',
+      'LAYER',
+      '2',
+      'MARK',
+      '70',
+      '0',
+      '62',
+      '2',
+      '6',
+      'DASHED'
+    );
+  }
+
+  layers.push(
     // ENGRAVE -> Magenta (ACI 6) : Low-power laser surface marking (TAG / type / size)
     '0',
     'LAYER',
@@ -185,8 +263,10 @@ function dxfHeaderAndTables(): string {
     '0',
     'SECTION',
     '2',
-    'ENTITIES',
-  ].join('\n');
+    'ENTITIES'
+  );
+
+  return layers.join('\n');
 }
 
 function contourToDxfEntities(
@@ -199,6 +279,7 @@ function contourToDxfEntities(
 ): string[] {
   const entities: string[] = [];
   const cutInnerFirst = settings?.fittingDefaults?.dxfCutInnerFirst ?? true;
+  const includeMarkLines = settings?.fittingDefaults?.dxfIncludeMarkLines ?? false;
   const includeText = settings?.fittingDefaults?.dxfIncludeTextLabels ?? true;
   const textHeight = Math.max(8, Math.min(60, settings?.fittingDefaults?.dxfTextHeightMm ?? 16));
 
@@ -206,9 +287,13 @@ function contourToDxfEntities(
     if (innerHoles && innerHoles.length > 0) {
       for (const hole of innerHoles) {
         if (hole.length < 3) continue;
+        const emitted: { p1: Point2D; p2: Point2D }[] = [];
         for (let i = 0; i < hole.length; i++) {
           const a = hole[i];
           const b = hole[(i + 1) % hole.length];
+          if (Math.hypot(b.x - a.x, b.y - a.y) < 0.05) continue;
+          if (isSegmentDuplicate(a, b, emitted, 0.15)) continue;
+          emitted.push({ p1: a, p2: b });
           entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT_INNER'));
         }
       }
@@ -219,17 +304,21 @@ function contourToDxfEntities(
     pushInner();
   }
 
-  // Flange / collar relief slit cuts -> Layer "CUT" (Green)
-  if (cutSegments && cutSegments.length > 0) {
-    for (const seg of cutSegments) {
-      entities.push(dxfLine(seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, 'CUT'));
-    }
+  // Required flange / collar relief slit cuts -> Layer "CUT" (Green)
+  // Deduplicated and stripped of any segment lying on top of the outer contour edge.
+  const validSlits = filterValidSlitSegments(cutSegments, contour);
+  for (const seg of validSlits) {
+    entities.push(dxfLine(seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, 'CUT'));
   }
 
   // Outer cut profiles -> Layer "CUT" (Green)
+  const emittedOuter: { p1: Point2D; p2: Point2D }[] = [];
   for (let i = 0; i < contour.length; i++) {
     const a = contour[i];
     const b = contour[(i + 1) % contour.length];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.05) continue;
+    if (isSegmentDuplicate(a, b, emittedOuter, 0.15)) continue;
+    emittedOuter.push({ p1: a, p2: b });
     entities.push(dxfLine(a.x, a.y, b.x, b.y, 'CUT'));
   }
 
@@ -237,9 +326,16 @@ function contourToDxfEntities(
     pushInner();
   }
 
-  // Internal bend / mark lines -> Layer "MARK" (Yellow)
-  for (const bl of bendLines) {
-    entities.push(dxfLine(bl.p1.x, bl.p1.y, bl.p2.x, bl.p2.y, 'MARK'));
+  // Folding / bend / seam / flange lines are strictly excluded unless dxfIncludeMarkLines is enabled.
+  if (includeMarkLines) {
+    const emittedMarks: { p1: Point2D; p2: Point2D }[] = [];
+    for (const bl of bendLines) {
+      if (Math.hypot(bl.p2.x - bl.p1.x, bl.p2.y - bl.p1.y) < 0.5) continue;
+      if (isSegmentOnContourBoundary(bl.p1, bl.p2, contour, 0.4)) continue;
+      if (isSegmentDuplicate(bl.p1, bl.p2, emittedMarks, 0.25)) continue;
+      emittedMarks.push({ p1: bl.p1, p2: bl.p2 });
+      entities.push(dxfLine(bl.p1.x, bl.p1.y, bl.p2.x, bl.p2.y, 'MARK'));
+    }
   }
 
   // Part IDs -> Layer "TEXT" (Cyan)
@@ -292,7 +388,8 @@ export function generatePartDXF(
       }
     }
   }
-  return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
+  const includeMarkLines = settings?.fittingDefaults?.dxfIncludeMarkLines ?? false;
+  return [dxfHeaderAndTables(includeMarkLines), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
 }
 
 /**
@@ -341,7 +438,8 @@ export function generateSheetDXF(
     }
   }
 
-  return [dxfHeaderAndTables(), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
+  const includeMarkLines = settings?.fittingDefaults?.dxfIncludeMarkLines ?? false;
+  return [dxfHeaderAndTables(includeMarkLines), ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n');
 }
 
 export interface ToolpathSegment {
@@ -460,6 +558,7 @@ export function generateSheetGCode(
     for (let i = 1; i <= loopPts.length; i++) {
       const next = loopPts[i % loopPts.length];
       const segLen = Math.hypot(next.x - prev.x, next.y - prev.y);
+      if (segLen < 0.05) continue;
       cutDistanceMm += segLen;
       segments.push({ type: 'cut', p1: prev, p2: next });
       lines.push(`G01 X${next.x.toFixed(3)} Y${next.y.toFixed(3)} F${feedRate}`);
@@ -468,7 +567,7 @@ export function generateSheetGCode(
 
     lines.push(`M05 (TORCH / LASER OFF)`);
     lines.push(`G00 Z${safeZ.toFixed(3)}`);
-    cursor = start;
+    cursor = prev;
   };
 
   const emitOpenSegment = (
@@ -530,31 +629,49 @@ export function generateSheetGCode(
     cursor = prev;
   };
 
-  // PASS 1: Low-power laser engraving while the sheet is completely flat and rigid
-  if (includeLaserEngrave) {
+  // PASS 1: Low-power surface marking (laser engraving & optional fold/bend etch — NEVER through-cuts)
+  if (includeLaserEngrave || includeMarkEtch) {
     lines.push(``);
     lines.push(
-      `(=== PASS 1: LOW-POWER LASER ENGRAVING [${engravePowerPct}% POWER / NO THROUGH-CUT] ===)`
+      `(=== PASS 1: LOW-POWER SURFACE MARKING [${engravePowerPct}% POWER / NO THROUGH-CUT] ===)`
     );
-    lines.push(`G00 Z${(cutHeight + 0.5).toFixed(3)} (ENGRAVE FOCUS HEIGHT)`);
+    lines.push(`G00 Z${(cutHeight + 0.5).toFixed(3)} (MARK / ENGRAVE FOCUS HEIGHT)`);
     for (const inst of sheet.parts) {
       if (inst.transformedContour.length < 3) continue;
-      const engrave = buildPartEngravePolylines(
-        inst,
-        resolveEngraveOptions(options?.settings, engraveMaxH)
-      );
-      if (engrave.polylines.length === 0) continue;
-      lines.push(
-        `(ENGRAVE: ${engrave.linesText.join(' / ')} | H=${engrave.textHeightMm}mm)`
-      );
-      for (const poly of engrave.polylines) {
-        emitEngravePolyline(poly);
+
+      if (includeMarkEtch) {
+        const markLines = inst.transformedBendLines.filter(
+          (b) => b.kind === 'bend' || b.kind === 'flange'
+        );
+        const emittedMarks: { p1: Point2D; p2: Point2D }[] = [];
+        for (const bl of markLines) {
+          if (Math.hypot(bl.p2.x - bl.p1.x, bl.p2.y - bl.p1.y) < 0.5) continue;
+          if (isSegmentOnContourBoundary(bl.p1, bl.p2, inst.transformedContour, 0.4)) continue;
+          if (isSegmentDuplicate(bl.p1, bl.p2, emittedMarks, 0.25)) continue;
+          emittedMarks.push({ p1: bl.p1, p2: bl.p2 });
+          lines.push(`(MARK ETCH ${bl.kind.toUpperCase()} - LOW POWER)`);
+          emitEngravePolyline([bl.p1, bl.p2]);
+        }
+      }
+
+      if (includeLaserEngrave) {
+        const engrave = buildPartEngravePolylines(
+          inst,
+          resolveEngraveOptions(options?.settings, engraveMaxH)
+        );
+        if (engrave.polylines.length === 0) continue;
+        lines.push(
+          `(ENGRAVE: ${engrave.linesText.join(' / ')} | H=${engrave.textHeightMm}mm)`
+        );
+        for (const poly of engrave.polylines) {
+          emitEngravePolyline(poly);
+        }
       }
     }
-    lines.push(`G00 Z${safeZ.toFixed(3)} (END ENGRAVE PASS)`);
+    lines.push(`G00 Z${safeZ.toFixed(3)} (END MARK / ENGRAVE PASS)`);
   }
 
-  // PASS 2: Full-power cutting (inner holes -> relief slits -> outer perimeter)
+  // PASS 2: Full-power cutting ONLY (inner holes -> relief slits -> outer perimeter; NO fold lines)
   lines.push(``);
   lines.push(`(=== PASS 2: FULL-POWER SHEET CUTTING ===)`);
 
@@ -567,28 +684,14 @@ export function generateSheetGCode(
       `(PART: #${inst.part.sourceItemNo} ${inst.part.tagSystem} - ${inst.part.partName} | ROT ${inst.rotationDeg} DEG)`
     );
 
-    if (includeMarkEtch) {
-      const markLines = inst.transformedBendLines.filter(
-        (b) => b.kind === 'bend' || b.kind === 'flange'
-      );
-      for (let mi = 0; mi < markLines.length; mi++) {
-        emitOpenSegment(
-          markLines[mi].p1,
-          markLines[mi].p2,
-          `(MARK ETCH ${mi + 1}/${markLines.length} ${markLines[mi].kind.toUpperCase()})`,
-          true
-        );
-      }
-    }
-
     // Cut all internal cutouts / holes first so part remains anchored on skeleton
     const holes = inst.transformedHoles ?? [];
     for (let hi = 0; hi < holes.length; hi++) {
       emitClosedLoop(holes[hi], `(INNER CUTOUT ${hi + 1}/${holes.length})`);
     }
 
-    // Cut flange / collar relief slits prior to outer contour release
-    const slits = inst.transformedCutSegments ?? [];
+    // Cut only valid, non-duplicate flange / collar relief slits prior to outer contour release
+    const slits = filterValidSlitSegments(inst.transformedCutSegments, pts);
     for (let si = 0; si < slits.length; si++) {
       emitOpenSegment(
         slits[si].p1,
@@ -657,9 +760,9 @@ export async function generateAllSheetsDxfZip(
       `Total Sheets: ${sheets.length}`,
       ``,
       `Layer Mapping (FastCAM / CypCut / Lantek / ProNest):`,
-      `  CUT       (Color 3 - Green)   : Outer cut contours (full power through-cut)`,
+      `  CUT       (Color 3 - Green)   : Outer cut contours & required relief slits (full power through-cut)`,
       `  CUT_INNER (Color 1 - Red)     : Internal holes, bores & cutouts (cut prior to perimeter)`,
-      `  MARK      (Color 2 - Yellow)  : Internal bend, flange, and seam mark lines`,
+      `  MARK      (Color 2 - Yellow)  : Optional fold/bend lines (omitted unless enabled in settings)`,
       `  ENGRAVE   (Color 6 - Magenta) : Low-power laser engraving (TAG / fitting type / size — NOT a through-cut)`,
       `  TEXT      (Color 4 - Cyan)    : Reference shop text labels`,
       `  SHEET     (Color 7 - White)   : Stock sheet boundary`,

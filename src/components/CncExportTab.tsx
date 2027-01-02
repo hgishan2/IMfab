@@ -75,6 +75,9 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
   const [includeLaserEngrave, setIncludeLaserEngrave] = useState<boolean>(
     settings.fittingDefaults.cncIncludeLaserEngrave ?? true
   );
+  const [includeFoldMarks, setIncludeFoldMarks] = useState<boolean>(
+    settings.fittingDefaults.dxfIncludeMarkLines ?? false
+  );
   const [engravePowerPct, setEngravePowerPct] = useState<number>(
     settings.fittingDefaults.cncEngravePowerPct ?? 20
   );
@@ -103,7 +106,7 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
       pierceHeightMm: pierceHeight,
       cutHeightMm: cutHeight,
       safeZMm: settings.fittingDefaults.cncSafeZMm ?? 25,
-      includeMarkEtch: settings.fittingDefaults.cncIncludeMarkEtch ?? false,
+      includeMarkEtch: includeFoldMarks || (settings.fittingDefaults.cncIncludeMarkEtch ?? false),
       includeLaserEngrave,
       engravePowerPct,
       engraveFeedRateMmMin: settings.fittingDefaults.cncEngraveFeedRateMmMin ?? 6000,
@@ -114,10 +117,11 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
           ...settings.fittingDefaults,
           cncIncludeLaserEngrave: includeLaserEngrave,
           cncEngravePowerPct: engravePowerPct,
+          dxfIncludeMarkLines: includeFoldMarks,
         },
       },
     }),
-    [feedRate, pierceDelay, pierceHeight, cutHeight, includeLaserEngrave, engravePowerPct, settings]
+    [feedRate, pierceDelay, pierceHeight, cutHeight, includeLaserEngrave, includeFoldMarks, engravePowerPct, settings]
   );
 
   const cncProgram = useMemo(() => {
@@ -352,6 +356,20 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                 />
                 <span className="text-slate-500 dark:text-slate-400">%</span>
               </label>
+              <label
+                className="inline-flex items-center gap-1.5 cursor-pointer pl-2 border-l border-slate-300 dark:border-slate-700"
+                title="Include fold/bend lines on DXF MARK layer and low-power G-Code mark pass (off by default for cut-only output)"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeFoldMarks}
+                  onChange={(e) => setIncludeFoldMarks(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-amber-500 rounded"
+                />
+                <span className="font-medium text-amber-700 dark:text-amber-400">
+                  Fold Marks
+                </span>
+              </label>
             </div>
           </div>
 
@@ -396,21 +414,24 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                       strokeOpacity={seg.type === 'rapid' ? 0.55 : 1}
                     />
                   ))}
-                  {/* MARK lines in Yellow */}
-                  {activeSheet.parts.flatMap((inst) =>
-                    inst.transformedBendLines.map((bl) => (
-                      <line
-                        key={`${inst.instanceId}-${bl.id}`}
-                        x1={bl.p1.x}
-                        y1={bl.p1.y}
-                        x2={bl.p2.x}
-                        y2={bl.p2.y}
-                        stroke="#eab308"
-                        strokeWidth={2}
-                        strokeDasharray="8 6"
-                      />
-                    ))
-                  )}
+                  {/* Optional MARK lines in Yellow (only when Fold Marks enabled) */}
+                  {(includeFoldMarks || (settings.fittingDefaults.cncIncludeMarkEtch ?? false)) &&
+                    activeSheet.parts.flatMap((inst) =>
+                      inst.transformedBendLines
+                        .filter((bl) => includeFoldMarks || bl.kind === 'bend' || bl.kind === 'flange')
+                        .map((bl) => (
+                          <line
+                            key={`${inst.instanceId}-${bl.id}`}
+                            x1={bl.p1.x}
+                            y1={bl.p1.y}
+                            x2={bl.p2.x}
+                            y2={bl.p2.y}
+                            stroke="#eab308"
+                            strokeWidth={2}
+                            strokeDasharray="8 6"
+                          />
+                        ))
+                    )}
                   {/* Flange / Collar Slit Cuts in Cyan */}
                   {activeSheet.parts.flatMap((inst) =>
                     (inst.transformedCutSegments ?? []).map((seg) => (
@@ -453,9 +474,11 @@ export const CncExportTab: React.FC<CncExportTabProps> = ({
                     <span className="inline-flex items-center gap-1">
                       <span className="w-3 h-0.5 bg-cyan-400 inline-block" /> SLIT ({activeSlitCount})
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-3 h-0.5 bg-yellow-500 inline-block" /> MARK
-                    </span>
+                    {(includeFoldMarks || (settings.fittingDefaults.cncIncludeMarkEtch ?? false)) && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-3 h-0.5 bg-yellow-500 inline-block" /> MARK (Low-Power)
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1">
                       <span className="w-3 h-0.5 bg-red-500 inline-block" /> Rapid
                     </span>

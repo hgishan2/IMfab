@@ -149,6 +149,7 @@ export interface FittingGeometryDefaults {
   cncEngraveFeedRateMmMin?: number;
   cncEngraveTextHeightMm?: number;
   cncGcodeExtension?: 'nc' | 'tap';
+  dxfIncludeMarkLines?: boolean;
   dxfIncludeTextLabels?: boolean;
   dxfTextHeightMm?: number;
   dxfCutInnerFirst?: boolean;

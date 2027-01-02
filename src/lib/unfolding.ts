@@ -252,12 +252,31 @@ function computeFlangeCollarSlitCuts(
           continue;
         }
 
-        // Verify midpoint is solidly inside part outer contour (not across an open V-notch or empty air)
+        // Verify midpoint is solidly inside part outer contour and NOT lying along an outer cut edge
         const midPt = {
           x: inter.x + dir.x * (minExitT * 0.5),
           y: inter.y + dir.y * (minExitT * 0.5),
         };
         if (!pointInPoly2D(midPt.x, midPt.y, outerContour)) {
+          continue;
+        }
+        let nearBoundary = false;
+        for (let i = 0; i < outerContour.length; i++) {
+          const e1 = outerContour[i];
+          const e2 = outerContour[(i + 1) % outerContour.length];
+          const ex = e2.x - e1.x;
+          const ey = e2.y - e1.y;
+          const elenSq = ex * ex + ey * ey;
+          if (elenSq < 1e-6) continue;
+          const t = Math.max(0, Math.min(1, ((midPt.x - e1.x) * ex + (midPt.y - e1.y) * ey) / elenSq));
+          const px = e1.x + t * ex;
+          const py = e1.y + t * ey;
+          if (Math.hypot(midPt.x - px, midPt.y - py) < 0.75) {
+            nearBoundary = true;
+            break;
+          }
+        }
+        if (nearBoundary) {
           continue;
         }
 

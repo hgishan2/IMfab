@@ -2258,7 +2258,19 @@ export const MasterSettingsTab: React.FC<MasterSettingsTabProps> = ({
                     }
                     className="w-4 h-4 accent-blue-600 rounded"
                   />
-                  <span>Include Bend / MARK Etch Pass (M07/M09) in G-Code</span>
+                  <span>Include Low-Power Fold Mark Pass in G-Code (Not a cut)</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fd.dxfIncludeMarkLines ?? false}
+                    onChange={(e) =>
+                      updateFittingDefault('dxfIncludeMarkLines', e.target.checked)
+                    }
+                    className="w-4 h-4 accent-blue-600 rounded"
+                  />
+                  <span>Include Fold / Bend Lines on DXF Layer MARK</span>
                 </label>
 
                 <label className="inline-flex items-center gap-2 cursor-pointer">

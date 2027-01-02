@@ -37,6 +37,7 @@ import {
 } from '../lib/nesting';
 import { computeCornerRequirements } from '../lib/unfolding';
 import { NumericInput } from './NumericInput';
+import { PartShapeTile } from './PartShapeTile';
 
 interface SheetNestingTabProps {
   items: DuctItem[];
@@ -1787,25 +1788,49 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
         {/* Removed Parts Queue Bar when in All Sheets grid view */}
         {viewMode === 'grid' && removedParts.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-200 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/35 text-xs">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
-                Removed Parts ({removedParts.length}):
-              </span>
-              <span className="text-slate-600 dark:text-slate-300">
-                Open any target sheet below, then click a removed part to place it onto that sheet.
-              </span>
-              <div className="flex flex-wrap items-center gap-1">
-                {removedParts.slice(0, 5).map((rp) => (
-                  <span
-                    key={rp.instanceId}
-                    className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-amber-300/70 dark:border-amber-800 font-mono text-[11px] text-slate-700 dark:text-slate-200"
-                  >
-                    #{rp.part.sourceItemNo} {rp.part.partName.split('(')[0].trim()}
-                  </span>
-                ))}
-                {removedParts.length > 5 && (
-                  <span className="text-[11px] font-mono text-amber-700 dark:text-amber-300">
-                    +{removedParts.length - 5} more
+            <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                  Removed Parts ({removedParts.length})
+                </span>
+                <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Open any target sheet below, then click a tile to place it onto that sheet.
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {removedParts.slice(0, 12).map((rp) => {
+                  const shortName = rp.part.partName.split('(')[0].trim();
+                  return (
+                    <div
+                      key={rp.instanceId}
+                      title={`#${rp.part.sourceItemNo} ${rp.part.partName} — ${Math.round(rp.part.bboxWidth)}×${Math.round(rp.part.bboxHeight)} mm (${rp.part.gauge})`}
+                      className="flex items-center gap-1.5 pr-2 pl-1 py-1 rounded-md bg-white/85 dark:bg-slate-900 border border-amber-300/80 dark:border-amber-800/90 shadow-xs"
+                    >
+                      <PartShapeTile
+                        contour={rp.part.outerContour}
+                        holes={rp.part.innerHoles}
+                        bendLines={rp.part.bendLines}
+                        cutSegments={rp.part.cutSegments}
+                        variant="removed"
+                        className="w-10 h-8"
+                      />
+                      <div className="min-w-0 max-w-28 leading-tight">
+                        <div className="font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                          #{rp.part.sourceItemNo}
+                        </div>
+                        <div className="text-[10px] text-slate-700 dark:text-slate-200 truncate">
+                          {shortName}
+                        </div>
+                        <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {Math.round(rp.part.bboxWidth)}×{Math.round(rp.part.bboxHeight)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {removedParts.length > 12 && (
+                  <span className="px-2 py-1 rounded-md border border-dashed border-amber-400/80 dark:border-amber-700 text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                    +{removedParts.length - 12} more
                   </span>
                 )}
               </div>
@@ -1813,7 +1838,7 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
             <button
               type="button"
               onClick={handleRestoreAllRemovedParts}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 self-start sm:self-center"
             >
               <Undo2 className="w-3 h-3" />
               Auto-Place All
@@ -2182,83 +2207,97 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                     <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                       Placed Parts ({previewActiveSheet.parts.length})
                     </div>
-                    <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+                    <div className="grid grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
                       {previewActiveSheet.parts.map((inst) => {
                         const isSelected = selectedInstanceId === inst.instanceId;
                         const conflict = activeConflicts[inst.instanceId];
                         const hasConflict = Boolean(
                           conflict && (conflict.outOfBounds || conflict.overlappingIds.length > 0)
                         );
+                        const shortName = inst.part.partName.split('(')[0].trim();
                         return (
                           <div
                             key={inst.instanceId}
                             onMouseEnter={() => setHoveredPart(inst)}
                             onMouseLeave={() => setHoveredPart(null)}
                             onClick={() => setSelectedInstanceId(inst.instanceId)}
-                            className={`cursor-pointer px-2.5 py-1.5 rounded border text-xs transition-colors space-y-1 ${
+                            title={`#${inst.part.sourceItemNo} ${inst.part.partName}\nX:${Math.round(inst.x)} Y:${Math.round(inst.y)} · ${Math.round(inst.placedWidth)}×${Math.round(inst.placedHeight)} mm`}
+                            className={`cursor-pointer p-1.5 rounded-md border text-xs transition-colors flex flex-col gap-1 ${
                               hasConflict
-                                ? 'border-red-400 bg-red-50/70 dark:bg-red-950/30'
+                                ? 'border-red-400 bg-red-50/75 dark:bg-red-950/30'
                                 : isSelected
-                                  ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/50'
+                                  ? 'border-blue-600 bg-blue-50/85 dark:bg-blue-950/50 ring-1 ring-blue-500/40'
                                   : hoveredPart?.instanceId === inst.instanceId
-                                    ? 'border-blue-400 bg-blue-50/40 dark:bg-blue-950/25'
-                                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                                    ? 'border-blue-400 bg-blue-50/45 dark:bg-blue-950/25'
+                                    : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-1 font-medium text-slate-900 dark:text-slate-100">
-                              <span className="truncate">
-                                #{inst.part.sourceItemNo} {inst.part.partName}
+                            <div className="relative">
+                              <PartShapeTile
+                                contour={inst.transformedContour}
+                                holes={inst.transformedHoles}
+                                bendLines={inst.transformedBendLines}
+                                cutSegments={inst.transformedCutSegments}
+                                variant={hasConflict ? 'conflict' : isSelected ? 'selected' : 'placed'}
+                                className="w-full h-14"
+                              />
+                              <span className="absolute top-1 left-1 px-1 py-0 rounded bg-slate-950/80 text-white font-mono text-[9px] font-semibold tabular-nums leading-tight">
+                                #{inst.part.sourceItemNo}
                               </span>
-                              <span className="font-mono text-[10px] shrink-0 text-amber-600 dark:text-amber-400">
-                                {inst.rotationDeg !== 0 ? `${inst.rotationDeg}°` : ''}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-                                X:{Math.round(inst.x)} Y:{Math.round(inst.y)} ·{' '}
-                                {Math.round(inst.placedWidth)}×{Math.round(inst.placedHeight)}
-                              </span>
-                              {onCommitManualSheets && (
-                                <div
-                                  className="flex items-center gap-1 shrink-0"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <select
-                                    aria-label={`Move ${inst.part.partName} to sheet`}
-                                    value={previewActiveSheet.sheetId}
-                                    onChange={(e) =>
-                                      handleMovePartToSheet(
-                                        previewActiveSheet.sheetId,
-                                        inst.instanceId,
-                                        e.target.value
-                                      )
-                                    }
-                                    className="max-w-22 px-1 py-0.5 text-[10px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200"
-                                  >
-                                    {nesting.sheets.map((sh) => (
-                                      <option key={sh.sheetId} value={sh.sheetId}>
-                                        {sh.sheetId.split('-').slice(0, 2).join('-')}
-                                      </option>
-                                    ))}
-                                    <option value="__NEW__">+ New</option>
-                                  </select>
-                                  <button
-                                    type="button"
-                                    title="Remove part from sheet"
-                                    aria-label={`Remove ${inst.part.partName} from sheet`}
-                                    onClick={() =>
-                                      handleRemovePartInstance(
-                                        previewActiveSheet.sheetId,
-                                        inst.instanceId
-                                      )
-                                    }
-                                    className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
+                              {inst.rotationDeg !== 0 && (
+                                <span className="absolute top-1 right-1 px-1 py-0 rounded bg-amber-500/90 text-slate-950 font-mono text-[9px] font-bold tabular-nums leading-tight">
+                                  {inst.rotationDeg}°
+                                </span>
                               )}
                             </div>
+                            <div className="min-w-0 leading-tight">
+                              <div className="text-[10px] font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {shortName}
+                              </div>
+                              <div className="font-mono tabular-nums text-[9px] text-slate-500 dark:text-slate-400 truncate">
+                                {Math.round(inst.placedWidth)}×{Math.round(inst.placedHeight)} mm
+                              </div>
+                            </div>
+                            {onCommitManualSheets && (
+                              <div
+                                className="flex items-center justify-between gap-1 pt-0.5 border-t border-slate-200/70 dark:border-slate-800/80"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <select
+                                  aria-label={`Move ${inst.part.partName} to sheet`}
+                                  value={previewActiveSheet.sheetId}
+                                  onChange={(e) =>
+                                    handleMovePartToSheet(
+                                      previewActiveSheet.sheetId,
+                                      inst.instanceId,
+                                      e.target.value
+                                    )
+                                  }
+                                  className="min-w-0 flex-1 px-1 py-0.5 text-[9px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200"
+                                >
+                                  {nesting.sheets.map((sh) => (
+                                    <option key={sh.sheetId} value={sh.sheetId}>
+                                      {sh.sheetId.split('-').slice(0, 2).join('-')}
+                                    </option>
+                                  ))}
+                                  <option value="__NEW__">+ New</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  title="Remove part from sheet"
+                                  aria-label={`Remove ${inst.part.partName} from sheet`}
+                                  onClick={() =>
+                                    handleRemovePartInstance(
+                                      previewActiveSheet.sheetId,
+                                      inst.instanceId
+                                    )
+                                  }
+                                  className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -2272,55 +2311,73 @@ export const SheetNestingTab: React.FC<SheetNestingTabProps> = ({
                               Removed Parts ({removedParts.length})
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Click a part to place onto {previewActiveSheet.sheetId}
+                              Click a tile to place onto {previewActiveSheet.sheetId}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={handleRestoreAllRemovedParts}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
                           >
                             <Undo2 className="w-3 h-3" />
                             Place All
                           </button>
                         </div>
-                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-                          {removedParts.map((rp) => (
-                            <div
-                              key={rp.instanceId}
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => handleRestoreRemovedPart(rp.instanceId, false)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  handleRestoreRemovedPart(rp.instanceId, false);
-                                }
-                              }}
-                              title={`Click to place #${rp.part.sourceItemNo} ${rp.part.partName} onto ${previewActiveSheet.sheetId}`}
-                              className="cursor-pointer flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/25 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-blue-950/35 text-[11px] transition-colors group"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300 truncate">
-                                  + Place #{rp.part.sourceItemNo} {rp.part.partName}
+                        <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                          {removedParts.map((rp) => {
+                            const shortName = rp.part.partName.split('(')[0].trim();
+                            return (
+                              <div
+                                key={rp.instanceId}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => handleRestoreRemovedPart(rp.instanceId, false)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    handleRestoreRemovedPart(rp.instanceId, false);
+                                  }
+                                }}
+                                title={`Click to place #${rp.part.sourceItemNo} ${rp.part.partName} onto ${previewActiveSheet.sheetId}`}
+                                className="cursor-pointer p-1.5 rounded-md border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/25 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-blue-950/35 text-[11px] transition-colors flex flex-col gap-1 group"
+                              >
+                                <div className="relative">
+                                  <PartShapeTile
+                                    contour={rp.part.outerContour}
+                                    holes={rp.part.innerHoles}
+                                    bendLines={rp.part.bendLines}
+                                    cutSegments={rp.part.cutSegments}
+                                    variant="removed"
+                                    className="w-full h-12"
+                                  />
+                                  <span className="absolute top-1 left-1 px-1 py-0 rounded bg-amber-500/90 text-slate-950 font-mono text-[9px] font-bold tabular-nums leading-tight">
+                                    #{rp.part.sourceItemNo}
+                                  </span>
                                 </div>
-                                <div className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
-                                  {Math.round(rp.part.bboxWidth)}×{Math.round(rp.part.bboxHeight)} mm · {rp.part.gauge}
+                                <div className="min-w-0 leading-tight">
+                                  <div className="text-[10px] font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300 truncate">
+                                    {shortName}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 mt-0.5">
+                                    <span className="font-mono tabular-nums text-[9px] text-slate-500 dark:text-slate-400 truncate">
+                                      {Math.round(rp.part.bboxWidth)}×{Math.round(rp.part.bboxHeight)} · {rp.part.gauge}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Place onto a brand-new sheet instead"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRestoreRemovedPart(rp.instanceId, true);
+                                      }}
+                                      className="px-1 py-0 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-mono text-[9px] whitespace-nowrap shrink-0"
+                                    >
+                                      +New
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                title="Place onto a brand-new sheet instead"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRestoreRemovedPart(rp.instanceId, true);
-                                }}
-                                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-mono text-[10px] shrink-0"
-                              >
-                                +New
-                              </button>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}
